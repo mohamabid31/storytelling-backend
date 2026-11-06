@@ -171,7 +171,7 @@ Story:
 
     try:
         resp = openai.ChatCompletion.create(
-            model="gpt-4-turbo",
+            model="gpt-4.1",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.5,
         )
@@ -391,7 +391,7 @@ async def generate_story(request: StoryRequest):
         logger.info("🧩 Story prompt (truncated): %s", prompt[:1000])
 
         response = openai.ChatCompletion.create(
-            model="gpt-4-turbo",  # keep same as before; change if you like
+            model="gpt-4.1",
             messages=[{"role": "user", "content": prompt}],
         )
 
@@ -481,7 +481,7 @@ Story:
             logger.info("🧩 Constructed response prompt (truncated): %s", questions_prompt[:800])
 
             response = openai.ChatCompletion.create(
-                model="gpt-4-turbo",
+                model="gpt-4.1",
                 messages=[{"role": "user", "content": questions_prompt}],
                 temperature=0.4,
             )
@@ -524,7 +524,7 @@ Story:
         logger.info("🧩 Questions prompt (truncated): %s", questions_prompt[:800])
 
         response = openai.ChatCompletion.create(
-            model="gpt-4-turbo",
+            model="gpt-4.1",
             messages=[{"role": "user", "content": questions_prompt}],
         )
 
@@ -738,7 +738,7 @@ Story:
         logger.info("🧩 Phonics prompt (truncated): %s", phonics_prompt[:800])
 
         response = openai.ChatCompletion.create(
-            model="gpt-4-turbo",
+            model="gpt-4.1",
             messages=[{"role": "user", "content": phonics_prompt}],
         )
 
