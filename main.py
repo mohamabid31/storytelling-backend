@@ -51,10 +51,6 @@ PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "YOUR_PIXABAY_API_KEY")
 # DB setup (kept for compatibility)
 # -------------------------------------------------------------------
 
-DATABASE_URL = "postgresql://abid:yourstoryworld@localhost:5432/yourstoryworld"
-engine = create_engine(DATABASE_URL)
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # -------------------------------------------------------------------
 # CORS (includes production)
@@ -66,6 +62,7 @@ app.add_middleware(
         "http://localhost:3000",
         "https://yourstoryworld.com",
         "https://www.yourstoryworld.com",
+        "https://yourstoryworld-mohammed-abids-projects.vercel.app",
     ],
     allow_credentials=True,
     allow_methods=["*"],
