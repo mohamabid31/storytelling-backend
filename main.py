@@ -20,6 +20,8 @@ from sqlalchemy.orm import sessionmaker
 from passlib.context import CryptContext
 
 from models import User, Base
+from starlette.concurrency import run_in_threadpool
+from story_speech import StorySpeech
 
 # -------------------------------------------------------------------
 # FastAPI app & static
@@ -74,6 +76,7 @@ app.add_middleware(
 # -------------------------------------------------------------------
 
 polly = boto3.client("polly", region_name="eu-west-2")
+story_speech = StorySpeech(polly)
 
 # -------------------------------------------------------------------
 # Helpers
@@ -685,32 +688,15 @@ async def text_to_speech(request: TTSRequest):
         if not text:
             raise ValueError("Text input is missing or empty.")
 
-        logger.info("🔊 TTS request (truncated): %s", text[:120])
-
-        text_chunks = split_text(text, 3000)
-        audio_files = []
-
-        for chunk in text_chunks:
-            response = polly.synthesize_speech(
-                Text=chunk,
-                OutputFormat="mp3",
-                VoiceId="Joanna",
-            )
-            if "AudioStream" in response:
-                audio_files.append(response["AudioStream"].read())
-
-        if not audio_files:
-            raise Exception("No audio generated from Polly.")
-
-        def generate_audio():
-            for audio in audio_files:
-                yield audio
-
-        return StreamingResponse(generate_audio(), media_type="audio/mpeg")
+        audio, provider = await run_in_threadpool(story_speech.synthesize, text)
+        return StreamingResponse(
+            iter([audio]), media_type="audio/mpeg",
+            headers={"X-Story-TTS-Provider": provider, "Cache-Control": "no-store"},
+        )
 
     except Exception as e:
-        logger.error("❌ TTS error: %s", e)
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        logger.error("Story TTS failed (%s)", type(e).__name__)
+        return JSONResponse(status_code=500, content={"error": "Audio could not be generated. Please try again."})
 
 
 # -------------------------------------------------------------------
@@ -802,4 +788,5 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000, reload=True)
+
 
