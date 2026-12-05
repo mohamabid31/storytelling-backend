@@ -50,8 +50,10 @@ Phonics continues to use its original Polly handler.
 
 Run `python -m unittest discover -p 'test_story_speech.py' -v` and
 `python -m py_compile main.py story_speech.py`.
-Tests use provider doubles and cannot establish real API permissions or voice
-quality. A live preview still requires a Fish API key. Test a short story, a long
+Automated tests use provider doubles. A separate real API request on December 5
+successfully returned MP3 audio from s3-pro-free with the selected British voice.
+The test key has only TTS permissions, a seven-day expiry, and a cumulative $0.01
+cap (the provider's minimum); no credits were purchased. Test a short story, a long
 story, dialogue, literal brackets, repeats and a simulated provider outage.
 
 Check the specific community voice's rights and API commercial terms before any
@@ -59,3 +61,18 @@ production release. Published provider pricing is $15 per million UTF-8 input
 bytes for paid S3 Pro; narration directions add a small number of billable bytes.
 Sources: https://docs.fish.audio/developer-guide/getting-started/quickstart and
 https://docs.fish.audio/developer-guide/models-pricing/models/s3-pro
+
+## Standalone review page
+
+`preview_app.py` is an isolated test server, not the production app. Build with
+`pip install -r requirements-preview.txt` and start with
+`uvicorn preview_app:app --host 0.0.0.0 --port 10000`. It needs only FISH_API_KEY
+and PREVIEW_ACCESS_CODE. The API model is fixed to s3-pro-free; it cannot select
+paid models. The review form requires the access code for every generation,
+allows up to eight tests per minute, and labels actual Polly fallback explicitly.
+Its current-voice comparison requests the existing YSW /tts endpoint; this may
+incur the same small Polly synthesis charge as normal playback. It does not
+update that endpoint or its production configuration. The trial page limits
+input to 12,000 characters, independently of production allowances.
+
+Run all 18 offline tests with `python -m unittest discover -p 'test_*.py' -v`.
