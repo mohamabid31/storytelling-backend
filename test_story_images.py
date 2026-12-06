@@ -61,6 +61,14 @@ class Images(unittest.TestCase):
    response=Mock(status_code=status);response.iter_content.return_value=[data]
    with tempfile.TemporaryDirectory() as directory,patch.object(im,'CACHE_DIR',Path(directory)),patch.object(im.requests,'get',return_value=response):
     with self.assertRaises(ValueError):im._download(hit(1))
+ def test_reject_collages_greetings_and_square_graphics(self):
+  keys,scores=im.subjects('A dog ran.','Dog')
+  bad=[hit(1,'dog heads breeds'),hit(2,'dog greeting card'),{**hit(3),'webformatWidth':640,'webformatHeight':640}]
+  self.assertEqual(im.rank(bad,keys,scores,[]),[])
+ def test_action_used_when_only_one_subject(self):
+  with patch.object(im,'_search',return_value=[hit(4,'dog running')]) as search,patch.object(im,'_download'):
+   im.find_illustration('key',story='A dog ran with another dog.')
+   self.assertEqual(search.call_args.args[0],'dog running')
  def test_saved_id_rehydrates_after_restart(self):
   with patch.object(im,'_api',return_value=[hit(42)]) as api,patch.object(im,'_download',return_value=('file','image/jpeg')):
    self.assertEqual(im.image_file(42,'key'),('file','image/jpeg'));self.assertEqual(api.call_args.args[0],{'id':'42'})

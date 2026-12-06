@@ -92,7 +92,7 @@ def _put(cache,key,value,limit):
 def _api(params,api_key):
     response=requests.get('https://pixabay.com/api/',params={
         'key':api_key,'image_type':'illustration','safesearch':'true',
-        'editors_choice':'false','per_page':40,**params},timeout=(2,5))
+        'editors_choice':'false','orientation':'horizontal','min_width':640,'per_page':40,**params},timeout=(2,5))
     response.raise_for_status()
     data=response.json()
     if not isinstance(data,dict) or not isinstance(data.get('hits'),list):
@@ -123,7 +123,12 @@ def rank(hits,ordered,scores,exclude_ids):
         if not isinstance(hit,dict) or not str(hit.get('id','')).isdigit():continue
         if hit.get('type') not in {'illustration','vector'}:continue
         if not safe_image_url(hit.get('webformatURL')):continue
-        tags=tokens(hit.get('tags',''))
+        tags=tokens(hit.get('tags','')+' '+urlsplit(hit.get('pageURL','')).path.replace('-',' '))
+        # Prefer scene illustrations over logos, greetings and collections of objects.
+        unsuitable={'logo','icon','icons','pattern','wallpaper','greeting','card','sticker','stickers','infographic','collage','typography','poster','template','heads','breeds','toys'}
+        if any(tags[w] for w in unsuitable):continue
+        width=hit.get('webformatWidth',0);height=hit.get('webformatHeight',0)
+        if width and height and width<height*1.2:continue
         # Never trade away the main subject merely to avoid a repeat.
         if not any(tags[w] for w in GROUPS[primary]):continue
         score=sum(weight for key,weight in scores.items() if any(tags[w] for w in GROUPS[key]))
@@ -181,6 +186,11 @@ def find_illustration(api_key,story='',title='',setting='',themes=None,exclude_i
     if not ordered:return {'image_url':None,'status':'no_match'}
     queries=[]
     if len(ordered)>1:queries.append(' '.join(ordered[:2]))
+    if len(ordered)==1:
+        activity_words={'running':{'run','runs','running','ran'},'flying':{'fly','flies','flying','flew'},'sleeping':{'sleep','sleeps','sleeping','slept'},'reading':{'read','reads','reading'},'playing':{'play','plays','playing','played'}}
+        body=tokens(story)
+        activity=next((word for word,forms in activity_words.items() if any(body[f] for f in forms)),None)
+        if activity:queries.append(ordered[0]+' '+activity)
     queries.append(ordered[0])
     start=time.monotonic()
     for query in queries:
