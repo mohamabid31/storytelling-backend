@@ -12,7 +12,7 @@ import openai
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import create_engine
@@ -22,6 +22,7 @@ from passlib.context import CryptContext
 from models import User, Base
 from starlette.concurrency import run_in_threadpool
 from story_speech import StorySpeech
+from story_images import find_illustration, image_file
 
 # -------------------------------------------------------------------
 # FastAPI app & static
@@ -272,7 +273,12 @@ class MarkAnswerRequest(BaseModel):
 
 
 class ImageRequest(BaseModel):
-    text: str
+    text: str = ""  # legacy setting-only clients
+    story: str = ""
+    title: str = ""
+    setting: str = ""
+    themes: List[str] = []
+    exclude_ids: List[str] = []
 
 
 class TTSRequest(BaseModel):
@@ -645,36 +651,33 @@ async def mark_constructed_answer(request: MarkAnswerRequest):
 @app.post("/generate_image")
 async def generate_image(query: ImageRequest):
     try:
-        search_query = (query.text or "").strip() or "fantasy illustration"
+        result = await run_in_threadpool(
+            find_illustration, PIXABAY_API_KEY,
+            story=query.story[:60000], title=query.title[:200],
+            setting=(query.setting or query.text)[:1000],
+            themes=query.themes[:12], exclude_ids=query.exclude_ids[-50:],
+        )
+        if result.get("image_url"):
+            base = os.getenv("STORY_IMAGE_BASE_URL", "https://storytelling-backend-i2pl.onrender.com")
+            result["image_url"] = base.rstrip("/") + result["image_url"]
+        return result
+    except Exception as exc:
+        logger.warning("Story illustration unavailable (%s)", type(exc).__name__)
+        return {"image_url": None, "status": "unavailable"}
 
-        logger.info("🎨 Fetching image for: %s", search_query)
 
-        def pixabay_url(q: str) -> str:
-            return (
-                f"https://pixabay.com/api/?key={PIXABAY_API_KEY}"
-                f"&q={q.replace(' ', '+')}"
-                f"&image_type=illustration&editors_choice=true&safesearch=true"
-            )
-
-        response = requests.get(pixabay_url(search_query))
-        if response.status_code != 200:
-            raise Exception("Error fetching image from Pixabay API")
-
-        data = response.json()
-
-        if not data.get("hits"):
-            logger.warning("⚠️ No images found for '%s'. Trying 'fantasy scene'.", search_query)
-            response = requests.get(pixabay_url("fantasy scene"))
-            data = response.json()
-
-        image_url = data["hits"][0]["webformatURL"] if data.get("hits") else "/images/default.png"
-        logger.info("✅ Image URL: %s", image_url)
-
-        return {"image_url": image_url}
-
-    except Exception as e:
-        logger.error("❌ Error fetching image: %s", e)
-        return JSONResponse(status_code=500, content={"error": str(e)})
+@app.get("/story-image/{image_id}")
+async def story_image(image_id: int):
+    if image_id <= 0:
+        raise HTTPException(status_code=404, detail="Illustration unavailable")
+    try:
+        path, mime = await run_in_threadpool(image_file, image_id, PIXABAY_API_KEY)
+        return FileResponse(path, media_type=mime, headers={
+            "Cache-Control": "public, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        })
+    except Exception:
+        raise HTTPException(status_code=404, detail="Illustration unavailable")
 
 
 # -------------------------------------------------------------------
@@ -788,5 +791,6 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000, reload=True)
+
 
 
