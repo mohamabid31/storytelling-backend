@@ -62,6 +62,8 @@ class ReadingLevelTests(unittest.TestCase):
         prompt=self.provider.calls[-2]['messages'][0]['content']
         self.assertIn('60–90 words',prompt)
         self.assertIn('avoid babyish framing',prompt)
+        self.assertIn('one clear storyline',prompt)
+        self.assertIn('essential information explicit',prompt)
         self.assertNotIn('around 400 words',prompt)
         self.assertNotIn('Use richer vocabulary with descriptive sentences',prompt)
         vocab=self.provider.calls[-1]['messages'][0]['content']
