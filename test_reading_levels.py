@@ -3,7 +3,8 @@ import ast, asyncio, hashlib, json, logging, re, types, unittest
 from pathlib import Path
 from typing import List, Optional
 from pydantic import BaseModel, ValidationError
-from fastapi import HTTPException
+from fastapi import HTTPException, FastAPI
+from fastapi.testclient import TestClient
 from reading_levels import ReadingLevel, LEVELS, language_guidance, story_length_guidance, vocabulary_band
 
 ROOT = Path(__file__).parent
@@ -73,6 +74,19 @@ class ReadingLevelTests(unittest.TestCase):
             self.assertIn('very short sentences',prompt)
             for tier in self.ns['QUESTION_TIERING']['10-13 years old']: self.assertIn(tier,prompt)
             self.assertIn('comprehensionQuestions',result)
+    def test_http_payload_validation_and_response(self):
+        app=FastAPI()
+        app.post("/generate")(self.ns["generate_story"])
+        client=TestClient(app)
+        payload=dict(genre="Adventure",length="short",ageGroup="14+ years old",readingLevel="starting_out")
+        result=client.post("/generate",json=payload)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json()["readingSettings"]["readingLevel"],"starting_out")
+        calls=len(self.provider.calls)
+        result=client.post("/generate",json={**payload,"readingLevel":"unknown"})
+        self.assertEqual(result.status_code,422)
+        self.assertEqual(len(self.provider.calls),calls)
+
     def test_invalid_level_rejected_and_legacy_default(self):
         self.assertEqual(self.ns['StoryRequest'](genre='Adventure',length='short',ageGroup='14+ years old').readingLevel,'auto')
         with self.assertRaises(ValidationError): self.ns['StoryRequest'](genre='Adventure',length='short',ageGroup='14+ years old',readingLevel='made_up')
