@@ -21,6 +21,7 @@ from passlib.context import CryptContext
 
 from models import User, Base
 from starlette.concurrency import run_in_threadpool
+from reading_levels import ReadingLevel, language_guidance, story_length_guidance, vocabulary_band
 from story_speech import StorySpeech
 from story_images import find_illustration, image_file
 
@@ -135,16 +136,17 @@ def extract_story_body(story_text: str) -> str:
     return text.strip()
 
 
-def generate_vocabulary_wordbank(story: str, age_group: str) -> list:
+def generate_vocabulary_wordbank(story: str, age_group: str, reading_level: str = "auto") -> list:
     """
     Ask the model for an age-appropriate vocabulary bank as strict JSON.
     Returns a list of vocab items. If anything fails, returns [] (never breaks /generate).
     """
-    cfg = VOCAB_CONFIG.get(age_group, {"count": 6, "tier2": 4, "tier3": 2, "max_word_len": 14})
+    cfg = VOCAB_CONFIG.get(vocabulary_band(age_group, reading_level), {"count": 6, "tier2": 4, "tier3": 2, "max_word_len": 14})
     body = extract_story_body(story)
 
     prompt = f"""
 You are generating a vocabulary word bank for learners in age group: {age_group}.
+{language_guidance(age_group, reading_level)}
 
 Rules:
 - Choose exactly {cfg["count"]} target words from the story.
@@ -253,6 +255,7 @@ class StoryRequest(BaseModel):
     themes: List[str] = []
     length: str
     ageGroup: str
+    readingLevel: ReadingLevel = "auto"
     storyDescription: Optional[str] = None
     characterDetails: List[dict] = []
     phonicsAligned: Optional[bool] = False
@@ -262,6 +265,7 @@ class StoryRequest(BaseModel):
 class QuestionRequest(BaseModel):
     story: str
     ageGroup: Optional[str] = None
+    readingLevel: ReadingLevel = "auto"
     questionMode: Optional[str] = "multiple_choice"  # "multiple_choice" or "constructed_response"
     numQuestions: Optional[int] = 3
     includeMarkScheme: Optional[bool] = True
@@ -351,7 +355,16 @@ async def generate_story(request: StoryRequest):
         }
 
         length_key = (request.length or "").lower()
-        word_limit_instruction = CUSTOM_WORD_LIMITS.get(request.ageGroup, {}).get(length_key, "")
+        word_limit_instruction = (
+            CUSTOM_WORD_LIMITS.get(request.ageGroup, {}).get(length_key, "")
+            if request.readingLevel == "auto"
+            else story_length_guidance(length_key, request.readingLevel)
+        )
+        language_instruction = (
+            age_group_constraints.get(request.ageGroup, "")
+            if request.readingLevel == "auto"
+            else language_guidance(request.ageGroup, request.readingLevel)
+        )
 
         story_description = (
             f"{request.storyDescription}\n"
@@ -363,7 +376,7 @@ async def generate_story(request: StoryRequest):
         prompt = (
             f"Write a {request.genre} story for a child in the age group {request.ageGroup}. "
             f"{story_description}"
-            f"{age_group_constraints.get(request.ageGroup, '')} "
+            f"{language_instruction} "
             f"{SAFETY_BLOCK} "
             f"{word_limit_instruction} "
             "\n\nFormatting rules:\n"
@@ -425,9 +438,9 @@ async def generate_story(request: StoryRequest):
             story = "\n".join(lines)
 
         # ✅ NEW (non-breaking): vocabulary word bank for a collapsible panel on frontend
-        vocabulary = generate_vocabulary_wordbank(story, request.ageGroup)
+        vocabulary = generate_vocabulary_wordbank(story, request.ageGroup, request.readingLevel)
 
-        return {"story": story, "title": title, "vocabulary": vocabulary}
+        return {"story": story, "title": title, "vocabulary": vocabulary, "readingSettings": {"ageGroup": request.ageGroup, "readingLevel": request.readingLevel}}
 
 
     except Exception as e:
@@ -457,6 +470,7 @@ async def generate_questions(request: QuestionRequest):
         if mode == "constructed_response":
             questions_prompt = f"""
 Generate exactly {n} comprehension questions for learners in age group: {age_group}.
+{language_guidance(age_group, request.readingLevel)}
 Use a mix of these question tiers (vary them): {", ".join(tiers)}.
 
 Rules:
@@ -512,6 +526,7 @@ Story:
         # --------------------------------
         questions_prompt = f"""
 Generate exactly {n} multiple-choice comprehension questions for the following story.
+{language_guidance(age_group, request.readingLevel)}
 Each question should have 3 answer choices (A, B, C) and one correct answer.
 
 Use a mix of these question tiers (vary them): {", ".join(tiers)}.
@@ -791,6 +806,7 @@ if __name__ == "__main__":
     import uvicorn
 
     uvicorn.run(app, host="127.0.0.1", port=8000, reload=True)
+
 
 
 
