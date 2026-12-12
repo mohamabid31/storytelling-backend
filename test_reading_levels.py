@@ -1,7 +1,7 @@
 """Exercise the actual handlers without provider calls or startup credentials."""
 import ast, asyncio, hashlib, json, logging, re, types, unittest
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Literal
 from pydantic import BaseModel, ValidationError
 from fastapi import HTTPException, FastAPI
 from fastapi.testclient import TestClient
@@ -29,7 +29,7 @@ def load(path):
             if hasattr(n,'decorator_list'): n.decorator_list=[]
             nodes.append(n)
     provider=Provider()
-    ns=dict(BaseModel=BaseModel,List=List,Optional=Optional,ReadingLevel=ReadingLevel,re=re,json=json,logger=logging.getLogger('tests'),HTTPException=HTTPException,
+    ns=dict(BaseModel=BaseModel,List=List,Optional=Optional,Literal=Literal,ReadingLevel=ReadingLevel,re=re,json=json,logger=logging.getLogger('tests'),HTTPException=HTTPException,
         language_guidance=language_guidance,story_length_guidance=story_length_guidance,vocabulary_band=vocabulary_band,openai=types.SimpleNamespace(ChatCompletion=provider))
     exec(compile(ast.Module(body=nodes,type_ignores=[]),str(path),'exec'),ns)
     return ns,provider
@@ -94,4 +94,23 @@ class ReadingLevelTests(unittest.TestCase):
         with self.assertRaises(ValidationError): self.ns['StoryRequest'](genre='Adventure',length='short',ageGroup='14+ years old',readingLevel='made_up')
         self.assertEqual(self.provider.calls,[])
 
+class WritingTests(unittest.TestCase):
+ def test_opening_and_picture_prompts_preserve_safety_and_do_not_supply_answer(self):
+  for mode in ['story_starter','picture_prompt']:
+   for age in ['3-5 years old','6-9 years old','10-13 years old','14+ years old']:
+    ns,provider=load(ROOT/'main.py')
+    request=ns['StoryRequest'](genre='Adventure',length='short',ageGroup=age,readingLevel='starting_out',generationMode=mode,storyDescription='A forest adventure',diversityMode=True)
+    asyncio.run(ns['generate_story'](request))
+    prompt=provider.calls[-2]['messages'][0]['content']
+    self.assertIn(ns['SAFETY_BLOCK'],prompt)
+    self.assertIn('Do not append a word count',prompt)
+    self.assertNotIn('At the very end',prompt)
+    self.assertIn('Do not',prompt)
+    if mode=='story_starter':self.assertIn('outcome unresolved',prompt)
+    else:self.assertIn('20 to 40 words',prompt)
+ def test_rejects_unrecognised_task(self):
+  ns,_=load(ROOT/'main.py')
+  with self.assertRaises(ValidationError):ns['StoryRequest'](genre='Adventure',length='short',ageGroup='6-9 years old',generationMode='write_the_pupils_answer')
+
 if __name__=='__main__': unittest.main(verbosity=2)
+
