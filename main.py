@@ -7,6 +7,7 @@ from io import BytesIO
 from typing import List, Optional, Literal
 
 import boto3
+from botocore.config import Config
 import requests
 import openai
 from dotenv import load_dotenv
@@ -14,7 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from passlib.context import CryptContext
@@ -23,6 +24,7 @@ from models import User, Base
 from starlette.concurrency import run_in_threadpool
 from reading_levels import ReadingLevel, language_guidance, story_length_guidance, vocabulary_band
 from story_speech import StorySpeech
+from provider_pool import providers, narration_providers, chat_create_sync
 from story_images import find_illustration, image_file
 
 # -------------------------------------------------------------------
@@ -30,6 +32,7 @@ from story_images import find_illustration, image_file
 # -------------------------------------------------------------------
 
 app = FastAPI()
+
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 # -------------------------------------------------------------------
@@ -46,7 +49,7 @@ api_key = os.getenv("OPENAI_API_KEY")
 if not api_key:
     logger.error("🚨 ERROR: OPENAI_API_KEY is NOT set. Check environment variables!")
 else:
-    logger.info(f"✅ OPENAI_API_KEY detected (starts with): {api_key[:5]}…")
+    logger.info("Story provider credentials configured")
 openai.api_key = api_key
 
 PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "YOUR_PIXABAY_API_KEY")
@@ -77,7 +80,7 @@ app.add_middleware(
 # AWS Polly
 # -------------------------------------------------------------------
 
-polly = boto3.client("polly", region_name="eu-west-2")
+polly = boto3.client("polly", region_name="eu-west-2",config=Config(connect_timeout=3,read_timeout=15,retries={"max_attempts":0}))
 story_speech = StorySpeech(polly)
 
 # -------------------------------------------------------------------
@@ -173,10 +176,11 @@ Story:
 """.strip()
 
     try:
-        resp = openai.ChatCompletion.create(
+        resp = chat_create_sync(
             model="gpt-4.1",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.5,
+            max_tokens=1500,
         )
         raw = resp["choices"][0]["message"]["content"].strip()
 
@@ -186,6 +190,8 @@ Story:
 
         data = json.loads(json_text)
         return data.get("targetVocabulary", []) or []
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning("⚠️ Vocabulary generation failed (non-blocking): %s", e)
         return []
@@ -250,21 +256,33 @@ SAFETY_BLOCK = (
 # -------------------------------------------------------------------
 
 class StoryRequest(BaseModel):
-    genre: str
+    genre: str = Field(min_length=1,max_length=100)
     generationMode: Literal["read", "story_starter", "picture_prompt"] = "read"
-    setting: Optional[str] = None
-    themes: List[str] = []
-    length: str
-    ageGroup: str
+    setting: Optional[str] = Field(default=None,max_length=1000)
+    themes: List[str] = Field(default_factory=list,max_length=12)
+    length: str = Field(min_length=1,max_length=40)
+    ageGroup: str = Field(min_length=1,max_length=50)
     readingLevel: ReadingLevel = "auto"
-    storyDescription: Optional[str] = None
-    characterDetails: List[dict] = []
+    storyDescription: Optional[str] = Field(default=None,max_length=12000)
+    characterDetails: List[dict] = Field(default_factory=list,max_length=12)
+    @field_validator("themes")
+    @classmethod
+    def bounded_themes(cls,value):
+        if any(len(x)>200 for x in value): raise ValueError("Theme is too long")
+        return value
+
+    @field_validator("characterDetails")
+    @classmethod
+    def bounded_characters(cls,value):
+        if len(json.dumps(value))>12000: raise ValueError("Character details are too long")
+        return value
+
     phonicsAligned: Optional[bool] = False
     diversityMode: Optional[bool] = False
 
 
 class QuestionRequest(BaseModel):
-    story: str
+    story: str = Field(min_length=1,max_length=60000)
     ageGroup: Optional[str] = None
     readingLevel: ReadingLevel = "auto"
     questionMode: Optional[str] = "multiple_choice"  # "multiple_choice" or "constructed_response"
@@ -272,7 +290,7 @@ class QuestionRequest(BaseModel):
     includeMarkScheme: Optional[bool] = True
 
 class MarkAnswerRequest(BaseModel):
-    answer: str
+    answer: str = Field(max_length=8000)
     answerGuidance: dict  # contains keyPoints / acceptableKeywords / exampleAnswer
 
 
@@ -282,16 +300,16 @@ class ImageRequest(BaseModel):
     story: str = ""
     title: str = ""
     setting: str = ""
-    themes: List[str] = []
+    themes: List[str] = Field(default_factory=list,max_length=12)
     exclude_ids: List[str] = []
 
 
 class TTSRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1,max_length=3000)
 
 
 class ModerateRequest(BaseModel):
-    text: str
+    text: str = Field(min_length=1,max_length=60000)
 
 
 # -------------------------------------------------------------------
@@ -311,7 +329,7 @@ async def moderate_text(request: ModerateRequest):
 
         logger.info("🔍 Running moderation on input (truncated): %s", text[:200])
 
-        mod = openai.Moderation.create(
+        mod = await providers.call(openai.Moderation.create,
             model="text-moderation-latest",
             input=text,
         )
@@ -322,8 +340,10 @@ async def moderate_text(request: ModerateRequest):
             "categories": result["categories"],
             "category_scores": result["category_scores"],
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Moderation error: %s", e)
+        logger.error("❌ Moderation error: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Error running moderation.")
 
 
@@ -427,9 +447,8 @@ async def generate_story(request: StoryRequest):
                 prompt += " Reflect diverse cultures and backgrounds naturally, positively and respectfully."
 
         # 🔍 Log prompt for debugging (truncated)
-        logger.info("🧩 Story prompt (truncated): %s", prompt[:1000])
 
-        response = openai.ChatCompletion.create(
+        response = await providers.call(chat_create_sync,
             model="gpt-4.1",
             messages=[{"role": "user", "content": prompt}],
         )
@@ -458,14 +477,16 @@ async def generate_story(request: StoryRequest):
             story = "\n".join(lines)
 
         # ✅ NEW (non-breaking): vocabulary word bank for a collapsible panel on frontend
-        vocabulary = generate_vocabulary_wordbank(story, request.ageGroup, request.readingLevel)
+        vocabulary = await providers.call(generate_vocabulary_wordbank, story, request.ageGroup, request.readingLevel)
 
         return {"story": story, "title": title, "vocabulary": vocabulary, "readingSettings": {"ageGroup": request.ageGroup, "readingLevel": request.readingLevel}}
 
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Error generating story: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("❌ Error generating story: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="The request could not be completed. Please try again later.")
 
 
 # -------------------------------------------------------------------
@@ -518,9 +539,8 @@ Story:
 {story_body}
 """.strip()
 
-            logger.info("🧩 Constructed response prompt (truncated): %s", questions_prompt[:800])
 
-            response = openai.ChatCompletion.create(
+            response = await providers.call(chat_create_sync,
                 model="gpt-4.1",
                 messages=[{"role": "user", "content": questions_prompt}],
                 temperature=0.4,
@@ -562,9 +582,8 @@ Story:
 {story_body}
 """
 
-        logger.info("🧩 Questions prompt (truncated): %s", questions_prompt[:800])
 
-        response = openai.ChatCompletion.create(
+        response = await providers.call(chat_create_sync,
             model="gpt-4.1",
             messages=[{"role": "user", "content": questions_prompt}],
         )
@@ -593,11 +612,13 @@ Story:
             "correctAnswers": correct_answers,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Error generating comprehension questions: %s", e)
+        logger.error("❌ Error generating comprehension questions: %s", type(e).__name__)
         raise HTTPException(
             status_code=500,
-            detail=f"Error generating comprehension questions: {str(e)}",
+            detail="Comprehension questions are temporarily unavailable.",
         )
 
 
@@ -673,8 +694,10 @@ async def mark_constructed_answer(request: MarkAnswerRequest):
             "missing": missing,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Error marking constructed answer: %s", e)
+        logger.error("❌ Error marking constructed answer: %s", type(e).__name__)
         raise HTTPException(status_code=500, detail="Error marking constructed answer.")
 
 
@@ -686,7 +709,7 @@ async def mark_constructed_answer(request: MarkAnswerRequest):
 @app.post("/generate_image")
 async def generate_image(query: ImageRequest):
     try:
-        result = await run_in_threadpool(
+        result = await providers.call(
             find_illustration, PIXABAY_API_KEY,
             story=query.story[:60000], title=query.title[:200],
             setting=(query.setting or query.text)[:1000],
@@ -706,7 +729,7 @@ async def story_image(image_id: int):
     if image_id <= 0:
         raise HTTPException(status_code=404, detail="Illustration unavailable")
     try:
-        path, mime = await run_in_threadpool(image_file, image_id, PIXABAY_API_KEY)
+        path, mime = await providers.call(image_file, image_id, PIXABAY_API_KEY)
         return FileResponse(path, media_type=mime, headers={
             "Cache-Control": "public, max-age=86400",
             "X-Content-Type-Options": "nosniff",
@@ -726,12 +749,14 @@ async def text_to_speech(request: TTSRequest):
         if not text:
             raise ValueError("Text input is missing or empty.")
 
-        audio, provider = await run_in_threadpool(story_speech.synthesize, text)
+        audio, provider = await narration_providers.call(story_speech.synthesize, text)
         return StreamingResponse(
             iter([audio]), media_type="audio/mpeg",
             headers={"X-Story-TTS-Provider": provider, "Cache-Control": "no-store"},
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Story TTS failed (%s)", type(e).__name__)
         return JSONResponse(status_code=500, content={"error": "Audio could not be generated. Please try again."})
@@ -756,21 +781,21 @@ Story:
 {request.story}
 """
 
-        logger.info("🧩 Phonics prompt (truncated): %s", phonics_prompt[:800])
 
-        response = openai.ChatCompletion.create(
+        response = await providers.call(chat_create_sync,
             model="gpt-4.1",
             messages=[{"role": "user", "content": phonics_prompt}],
         )
 
         phonics_story = response["choices"][0]["message"]["content"].strip()
-        logger.info("✅ Phonics story generated (truncated): %s", phonics_story[:200])
 
         return {"phonicsStory": phonics_story}
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Error generating phonics story: %s", e)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error("❌ Error generating phonics story: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="The request could not be completed. Please try again later.")
 
 
 # -------------------------------------------------------------------
@@ -799,23 +824,24 @@ async def generate_phonics_tts(request: dict):
         </speak>
         """.strip()
 
-        logger.info("🔍 Phonics SSML sent to Polly: %s", phonics_ssml)
 
-        response = polly.synthesize_speech(
+        response = await providers.call(polly.synthesize_speech,
             Text=phonics_ssml,
             TextType="ssml",
             OutputFormat="mp3",
             VoiceId="Joanna",
         )
 
-        audio_stream = response["AudioStream"].read()
+        audio_stream = await providers.call(response["AudioStream"].read)
         audio_buffer = BytesIO(audio_stream)
 
         return StreamingResponse(audio_buffer, media_type="audio/mpeg")
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("❌ Polly phonics TTS error: %s", e)
-        return JSONResponse(status_code=500, content={"error": str(e)})
+        logger.error("❌ Polly phonics TTS error: %s", type(e).__name__)
+        return JSONResponse(status_code=500, content={"error": "Audio is temporarily unavailable."})
 
 
 # -------------------------------------------------------------------
@@ -830,3 +856,6 @@ if __name__ == "__main__":
 
 
 
+
+from request_security import install_security
+install_security(app)

@@ -8,10 +8,12 @@ import threading
 import time
 import urllib.request
 from collections import OrderedDict
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 
 logger = logging.getLogger(__name__)
 NARRATION = "warm, friendly British storyteller; natural expression, unhurried pace, clear words and gentle pauses"
+MAX_AUDIO_BYTES = 12 * 1024 * 1024
 FISH_URL = "https://api.fish.audio/v1/tts"
 
 
@@ -66,6 +68,7 @@ class StorySpeech:
         self.cache = OrderedDict()
         self.cache_bytes = 0
         self.lock = threading.Lock()
+        self.inflight = {}
 
     def synthesize(self, text):
         text = (text or "").strip()
@@ -73,28 +76,42 @@ class StorySpeech:
             raise ValueError("Text input is missing or empty.")
         if self.config.provider != "fish":
             return self._polly(text), "polly"
-        # One lock prevents simultaneous replays generating the same paid audio twice.
+        key = hashlib.sha256(text.encode()).hexdigest()
         with self.lock:
-            key = hashlib.sha256(text.encode()).hexdigest()
             hit = self.cache.get(key)
-            if hit and self.clock() - hit[0] < 1800:
+            if hit and self.clock() - hit[0] < (1800 if hit[2] == "fish" else 60):
                 self.cache.move_to_end(key)
-                return hit[1], "fish"
+                return hit[1], hit[2]
             if hit:
                 self.cache_bytes -= len(self.cache.pop(key)[1])
+            pending = self.inflight.get(key)
+            owner = pending is None
+            if owner:
+                pending = Future()
+                self.inflight[key] = pending
+        if not owner:
+            return pending.result(timeout=50)
+        try:
             try:
-                audio = self._fish(text)
+                audio, provider = self._fish(text), "fish"
             except Exception as exc:
-                # Never log response bodies, story text, credentials or signed URLs.
                 logger.warning("Fish narration unavailable (%s); using Polly", type(exc).__name__)
-                return self._polly(text), "polly"
-            if len(audio) <= 32 * 1024 * 1024:
-                self.cache[key] = (self.clock(), audio)
-                self.cache_bytes += len(audio)
-                while len(self.cache) > 32 or self.cache_bytes > 32 * 1024 * 1024:
-                    _, (_, old) = self.cache.popitem(last=False)
-                    self.cache_bytes -= len(old)
-            return audio, "fish"
+                audio, provider = self._polly(text), "polly"
+            with self.lock:
+                if len(audio) <= 32 * 1024 * 1024:
+                    self.cache[key] = (self.clock(), audio, provider)
+                    self.cache_bytes += len(audio)
+                    while len(self.cache) > 32 or self.cache_bytes > 32 * 1024 * 1024:
+                        _, (_, old, _) = self.cache.popitem(last=False)
+                        self.cache_bytes -= len(old)
+            pending.set_result((audio, provider))
+            return audio, provider
+        except BaseException as exc:
+            pending.set_exception(exc)
+            raise
+        finally:
+            with self.lock:
+                self.inflight.pop(key, None)
 
     def _fish(self, text):
         if not self.config.api_key or not self.config.voice_id:
@@ -118,8 +135,8 @@ class StorySpeech:
                 raise RuntimeError("Fish Audio synthesis failed")
             if "audio/" not in response.headers.get("Content-Type", "").lower():
                 raise ValueError("Unexpected Fish Audio response")
-            audio = response.read(32 * 1024 * 1024 + 1)
-        if not audio or len(audio) > 32 * 1024 * 1024:
+            audio = response.read(MAX_AUDIO_BYTES + 1)
+        if not audio or len(audio) > MAX_AUDIO_BYTES:
             raise ValueError("Invalid Fish Audio output size")
         if not (audio.startswith(b"ID3") or (len(audio) > 1 and audio[0] == 255 and audio[1] & 224 == 224)):
             raise ValueError("Fish Audio output is not MP3")
