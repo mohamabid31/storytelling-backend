@@ -12,6 +12,8 @@ def validate_stage(env):
     return delay
 
 DELAY=validate_stage(os.environ)
+from staging_identity import initialise_stage_identity
+initialise_stage_identity(os.environ)
 os.environ['OPENAI_API_KEY']='synthetic-disabled-provider'
 os.environ['AWS_EC2_METADATA_DISABLED']='true'
 import dotenv,boto3
