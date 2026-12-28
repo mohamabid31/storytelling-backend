@@ -33,7 +33,11 @@ def source(session,name):
     if sum(i.file_size for i in z.infolist())>15_000_000:raise HTTPException(409,'Unexpected expanded source size')
     for i in z.infolist():
         if i.is_dir():continue
-        if i.filename.startswith('/') or '..' in i.filename.split('/') or '\\' in i.filename or i.filename.startswith('.env') or 'node_modules' in i.filename.split('/'):raise HTTPException(409,'Unsafe source archive entry')
+        if i.filename.startswith('/') or '..' in i.filename.split('/') or '\\' in i.filename or 'node_modules' in i.filename.split('/'):raise HTTPException(409,'Unsafe source archive entry: '+i.filename[:150])
+        # Firebase CLI can retain dotenv files in its uploaded bundle. Runtime
+        # variables are already managed in serviceConfig, which this patch preserves.
+        # Never read or repackage dotenv contents.
+        if i.filename.rsplit('/',1)[-1].startswith('.env'):continue
         items[i.filename]=z.read(i)
     for key in ['staging-entry.cjs','package.json']:
         if sha(items.get(key,b''))!=EXPECTED[key]:raise HTTPException(409,'Staging source guard mismatch: '+key)
