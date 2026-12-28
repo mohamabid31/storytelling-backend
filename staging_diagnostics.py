@@ -35,6 +35,18 @@ def install(app,security=None):
                 result.append({'timestamp':entry.get('timestamp'),'message':message[:1000]})
             return {'upstreamStatus':200,'entries':result}
         return await asyncio.to_thread(read)
+    @app.get('/_staging/diagnostics/permissions')
+    async def permissions(request:Request):
+        await admin(request)
+        def read_permissions():
+            from google.auth.transport.requests import AuthorizedSession
+            credential=security.identity.app.credential.get_credential()
+            session=AuthorizedSession(credential)
+            wanted=['cloudfunctions.functions.get','cloudfunctions.functions.update','cloudfunctions.functions.sourceCodeSet','cloudbuild.builds.create','iam.serviceAccounts.actAs','logging.logEntries.list','storage.objects.create','serviceusage.services.use']
+            response=session.post('https://cloudresourcemanager.googleapis.com/v1/projects/'+PROJECT+':testIamPermissions',json={'permissions':wanted},timeout=20)
+            payload=response.json()
+            return {'upstreamStatus':response.status_code,'serviceAccount':getattr(credential,'service_account_email',None),'allowed':payload.get('permissions',[]),'errorStatus':payload.get('error',{}).get('status')}
+        return await asyncio.to_thread(read_permissions)
     @app.post('/_staging/recordings/revoke-test-token')
     async def revoke(body:TestRecording,request:Request):
         await admin(request)
