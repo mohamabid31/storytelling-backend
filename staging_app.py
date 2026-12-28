@@ -46,3 +46,8 @@ app=main.app
 # Assessment-only maintenance helpers; guarded by staging identity and admin authentication.
 from staging_diagnostics import install as install_staging_diagnostics
 install_staging_diagnostics(app)
+
+
+from staging_functions import install as install_stage_functions
+from request_security import security
+install_stage_functions(app,security)
