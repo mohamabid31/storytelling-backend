@@ -118,11 +118,18 @@ class ExistingAllowances:
         name='consumeStorySchool' if principal.role=='student' else 'consumeStoryHttp'
         payload={'units':1,'reason':'story_generate','requestId':request_id,'action':action}
         if principal.role=='student':payload={'data':{'orgId':principal.school_id,'studentId':principal.uid,'requestId':request_id,'action':action}}
-        try:
-            if self._client is None:self._client=httpx.AsyncClient(timeout=httpx.Timeout(45,connect=3),trust_env=False,limits=httpx.Limits(max_connections=32,max_keepalive_connections=16))
-            response=await self._client.post(f'{self.base}/{name}',headers={'Authorization':f'Bearer {token}','X-YSW-Backend-Key':service_token},json=payload)
-            data=response.json();data=data.get('result',data)
-        except Exception:raise HTTPException(503,'Allowance confirmation is unavailable. Keep the same request ID for recovery.')
+        # The reviewed Functions implement idempotent receipts for all three
+        # actions. Retry only their transport/5xx failures, never AI generation.
+        for attempt in range(2):
+            try:
+                if self._client is None:self._client=httpx.AsyncClient(timeout=httpx.Timeout(20,connect=3),trust_env=False,limits=httpx.Limits(max_connections=32,max_keepalive_connections=16))
+                response=await self._client.post(f'{self.base}/{name}',headers={'Authorization':f'Bearer {token}','X-YSW-Backend-Key':service_token},json=payload)
+                data=response.json();data=data.get('result',data)
+                if response.status_code<500 or attempt==1:break
+            except Exception:
+                if attempt==1:raise HTTPException(503,'Allowance confirmation is unavailable. Keep the same request ID for recovery.')
+            await asyncio.sleep(.2)
+
         if response.status_code in (401,403):raise HTTPException(response.status_code,'Your account could not be authorised.')
         if response.status_code in (402,429):raise HTTPException(429,'There are no story credits available for this period.')
         if response.status_code>=400 or data.get('ok') is not True:raise HTTPException(503,'Allowance confirmation is unavailable. Please contact support.')
@@ -159,6 +166,11 @@ class FirestoreLedger:
             if existing.exists:
                 d=existing.to_dict()
                 if d.get('fingerprint')!=fingerprint:raise HTTPException(409,'This request ID was already used for different story choices.')
+                if d.get('state')=='reserve_uncertain':
+                    # No provider was dispatched before this marker. Claim the
+                    # recovery atomically, then reuse the same quota receipt.
+                    tx.update(target,{'state':'started'})
+                    return True,{**d,'state':'started'}
                 return False,d
             data={'uid':p.uid,'schoolId':p.school_id,'fingerprint':fingerprint,'state':'started','createdAt':now(),'expiresAt':now()+timedelta(days=7),'profile':profile,'mode':mode,'genre':genre,'readSeconds':0,'readCounted':False}
             tx.create(target,data);return True,data
@@ -353,7 +365,7 @@ class RequestSecurity:
             status,payload=await asyncio.shield(pending);return JSONResponse(payload,status)
         pending=asyncio.get_running_loop().create_future();self.flights[flight_key]=(fingerprint,pending)
         status,payload=503,{'detail':'The story request could not be completed.'}
-        owner=False;quota_confirmed=False;admitted=False;result_stored=False
+        owner=False;quota_confirmed=False;admitted=False;result_stored=False;phase='claim'
         try:
             try:await asyncio.wait_for(self.generation_slots.acquire(),30)
             except asyncio.TimeoutError:raise HTTPException(503,'Story creation is busy. Please try again shortly.',headers={'Retry-After':'5'})
@@ -364,17 +376,23 @@ class RequestSecurity:
                     await self.quota.finish(p,token,key,'commit')
                     await asyncio.to_thread(self.ledger.finish_generation,p,key,receipt['result'])
                     status,payload=200,receipt['result'];return JSONResponse(payload,status)
+                if receipt.get('state')=='release_pending':
+                    await self.quota.finish(p,token,key,'release')
+                    status=int(receipt.get('generationErrorStatus',500));payload={'detail':'The story could not be generated. Please try again later.','newRequestAllowed':True}
+                    await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
+                    return JSONResponse(payload,status)
                 if receipt.get('state')=='ready':status,payload=200,receipt['result'];return JSONResponse(payload,status)
                 if receipt.get('state')=='failed':status,payload=receipt.get('errorStatus',503),{'detail':receipt.get('error','This request could not be completed.'),'newRequestAllowed':bool(receipt.get('newRequestAllowed',False))};return JSONResponse(payload,status)
                 raise HTTPException(409,'This story request is already in progress or needs support. Do not submit a second request.',headers={'Retry-After':'5'})
             await asyncio.to_thread(self.ledger.update,p,key,state='debit_started')
-            # Never automatically retry an ambiguous debit: the existing function may have committed.
+            # Stable receipt IDs make allowance retries safe; providers are not retried.
+            phase='reserve'
             await self.quota.consume(p,token,key)
-            quota_confirmed=True
+            quota_confirmed=True;phase='provider'
             await asyncio.to_thread(self.ledger.update,p,key,state='generating')
             response=await call_next(request);raw=b''.join([chunk async for chunk in response.body_iterator])
             if response.status_code!=200:
-                quota_confirmed=False
+                quota_confirmed=False;phase='release';generation_error=response.status_code
                 await self.quota.finish(p,token,key,'release')
                 quota_confirmed=True
                 status=response.status_code;payload={'detail':'The story could not be generated. Please try again later.','newRequestAllowed':True}
@@ -390,7 +408,11 @@ class RequestSecurity:
         except HTTPException as exc:
             status,payload=exc.status_code,{'detail':exc.detail}
             if owner and not result_stored:
-                await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=exc.detail)
+                if phase=='reserve' and status in (503,504):
+                    await asyncio.to_thread(self.ledger.update,p,key,state='reserve_uncertain',errorStatus=status,error=exc.detail)
+                elif phase=='release' and status in (503,504):
+                    await asyncio.to_thread(self.ledger.update,p,key,state='release_pending',generationErrorStatus=generation_error,errorStatus=status,error=exc.detail)
+                else:await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=exc.detail)
             raise
         finally:
             if admitted:self.generation_slots.release()

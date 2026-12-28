@@ -51,3 +51,6 @@ install_staging_diagnostics(app)
 from staging_functions import install as install_stage_functions
 from request_security import security
 install_stage_functions(app,security)
+
+# Isolated synthetic request IDs only; never imported by main:app.
+import staging_allowance_faults
