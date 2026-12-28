@@ -8,8 +8,8 @@ PROJECT='ysw-january-staging'
 PARENT='projects/'+PROJECT+'/locations/us-central1'
 API='https://cloudfunctions.googleapis.com/v2/'
 FUNCTIONS={'getSchoolPool','consumeStorySchool'}
-EXPECTED={'staging-entry.cjs':'210c36b860cc184aeef923560930c33d899fc74cdcf244ee42390112871ad928','package.json':'2e978c632197aec4cbd105b8cb58fae45ce001dac68ce42affcaa6dfb65a155c','index.js':'f6ee163c16a1b495307cf9aa96d8cf8283ed533b107bc173ee1d57d1fffad0d7','school-allowance.js':'2ebffc165c03a5bc3fac84eee47716c5f28c94a1093c62c34c8669ceb389ce22'}
-PATCH={'index.js':'197e86001ef39f9d09df8e07d6124b2559cc2a0ee1bbde2d47dda855bb9c74aa','school-allowance.js':'cbc4431e9089af8e7aa161ab8b3961aee34620fd2d622ee5262a042fd42bf06c','bounded-student-scan.js':'c46a353665e4338e88eab739f90fc0c8764af6e082cc72db0c5a2021970aad2b'}
+EXPECTED={'staging-entry.cjs': '210c36b860cc184aeef923560930c33d899fc74cdcf244ee42390112871ad928', 'package.json': '2e978c632197aec4cbd105b8cb58fae45ce001dac68ce42affcaa6dfb65a155c', 'index.js': '197e86001ef39f9d09df8e07d6124b2559cc2a0ee1bbde2d47dda855bb9c74aa', 'school-allowance.js': 'cbc4431e9089af8e7aa161ab8b3961aee34620fd2d622ee5262a042fd42bf06c'}
+PATCH={'index.js': '711d87219ab674b42049d60de5749a0920d7f0555ca3736c6c0c1260aac0ac4f', 'school-allowance.js': 'cbc4431e9089af8e7aa161ab8b3961aee34620fd2d622ee5262a042fd42bf06c', 'bounded-student-scan.js': 'c46a353665e4338e88eab739f90fc0c8764af6e082cc72db0c5a2021970aad2b', 'coalesced-school-read.js': '93570d5fd08838a2ec06b777182240e7600729f5f006d41c87a1f401e35fd613'}
 class Candidate(BaseModel):
     files:dict[str,str]
 class Operation(BaseModel):
