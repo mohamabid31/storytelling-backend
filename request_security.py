@@ -98,6 +98,7 @@ class ExistingAllowances:
     def __init__(self,project=None):
         self.project=project or os.getenv('FIREBASE_PROJECT_ID',PROJECT)
         self._client=None
+        self.slots=asyncio.Semaphore(2)
         self.base=os.getenv('YSW_ALLOWANCE_BASE_URL',f'https://us-central1-{self.project}.cloudfunctions.net').rstrip('/')
         if not self.base.startswith('https://us-central1-') and not (self.project.startswith('demo-') and os.getenv('YSW_TEST_MODE')=='1' and self.base.startswith('http://127.0.0.1:')):raise RuntimeError('Custom allowance URLs are restricted to explicit demo tests')
     async def close(self):
@@ -105,6 +106,11 @@ class ExistingAllowances:
     async def consume(self,principal,token,request_id):return await self._call(principal,token,request_id,'reserve')
     async def finish(self,principal,token,request_id,action):return await self._call(principal,token,request_id,action)
     async def _call(self,principal,token,request_id,action):
+        try:await asyncio.wait_for(self.slots.acquire(),30)
+        except asyncio.TimeoutError:raise HTTPException(503,'Allowance checks are busy. Please try again shortly.',headers={'Retry-After':'5'})
+        try:return await self._call_impl(principal,token,request_id,action)
+        finally:self.slots.release()
+    async def _call_impl(self,principal,token,request_id,action):
         if os.getenv('YSW_ALLOWANCE_CONTRACT')!='reviewed-v1':raise HTTPException(503,'The allowance integration is awaiting verification.')
         if principal.role in {'teacher','school_admin','admin'}:return {'ok':True,'units':0}
         service_token=os.getenv('YSW_ALLOWANCE_BACKEND_TOKEN','')
