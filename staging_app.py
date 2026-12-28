@@ -8,7 +8,7 @@ def validate_stage(env):
     if any(env.get(k) for k in ['OPENAI_API_KEY','FISH_API_KEY','PIXABAY_API_KEY','AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY','SENDGRID_API_KEY']):raise RuntimeError('Paid provider credentials must not be installed in this assessment service')
     if env.get('FIRESTORE_EMULATOR_HOST') or env.get('FIREBASE_AUTH_EMULATOR_HOST'):raise RuntimeError('Hosted assessment requires managed Firebase, not emulator substitution')
     delay=float(env.get('YSW_STAGING_PROVIDER_SECONDS','0.05'))
-    if not 0<=delay<=2:raise RuntimeError('Synthetic provider delay must be between zero and two seconds')
+    if not 0<=delay<=10:raise RuntimeError('Synthetic provider delay must be between zero and ten seconds')
     return delay
 
 DELAY=validate_stage(os.environ)
