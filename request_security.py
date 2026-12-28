@@ -98,7 +98,7 @@ class ExistingAllowances:
     def __init__(self,project=None):
         self.project=project or os.getenv('FIREBASE_PROJECT_ID',PROJECT)
         self._client=None
-        self.slots=asyncio.Semaphore(2)
+        self.slots=asyncio.Semaphore(4)
         self.base=os.getenv('YSW_ALLOWANCE_BASE_URL',f'https://us-central1-{self.project}.cloudfunctions.net').rstrip('/')
         if not self.base.startswith('https://us-central1-') and not (self.project.startswith('demo-') and os.getenv('YSW_TEST_MODE')=='1' and self.base.startswith('http://127.0.0.1:')):raise RuntimeError('Custom allowance URLs are restricted to explicit demo tests')
     async def close(self):
@@ -418,3 +418,4 @@ def install_security(app):
     @app.post('/reading/complete')
     async def complete_reading(body:ReadingCompletion,request:Request):
         return await asyncio.to_thread(security.ledger.complete_reading,request.state.principal,body.generationId,body.durationSeconds)
+
