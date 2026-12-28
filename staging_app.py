@@ -42,15 +42,3 @@ speech._fish=fish;main.story_speech=speech
 main.find_illustration=lambda *a,**k:{'image_url':'/static/staging.svg','status':'ready','source':'synthetic-fixture'}
 main.app.add_middleware(CORSMiddleware,allow_origin_regex=r'^https://[a-zA-Z0-9-]+\.vercel\.app$',allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 app=main.app
-
-# Assessment-only maintenance helpers; guarded by staging identity and admin authentication.
-from staging_diagnostics import install as install_staging_diagnostics
-install_staging_diagnostics(app)
-
-
-from staging_functions import install as install_stage_functions
-from request_security import security
-install_stage_functions(app,security)
-
-# Isolated synthetic request IDs only; never imported by main:app.
-import staging_allowance_faults
