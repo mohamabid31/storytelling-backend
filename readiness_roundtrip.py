@@ -70,7 +70,7 @@ def run(app,audio):
         record.create(json.loads(data_backup.download_as_bytes(timeout=15)),timeout=10)
         bucket.copy_blob(audio_backup,bucket,new_name=audio_path,if_generation_match=0,timeout=15)
         check('firestore_saved_data_exactly_restored',record.get(timeout=10).to_dict()==donor)
-        restored=original.download_as_bytes(timeout=15)
+        restored=bucket.blob(audio_path).download_as_bytes(timeout=15)
         check('recording_bytes_exactly_restored',hashlib.sha256(restored).digest()==hashlib.sha256(audio).digest())
         login=session.post('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword',params={'key':PUBLIC_STAGE_KEY},json={'email':email,'password':password,'returnSecureToken':True},timeout=15)
         check('original_password_logs_into_restored_uid',login.status_code==200 and login.json().get('localId')==tag)
@@ -87,7 +87,7 @@ def run(app,audio):
             except Exception:result['cleanup']['donorAuthRemoved']=False
             try:record.delete(timeout=10);result['cleanup']['donorDataRemoved']=True
             except Exception:result['cleanup']['donorDataRemoved']=False
-        for name,obj in [('recording',original),('authBackup',account_backup),('dataBackup',data_backup),('audioBackup',audio_backup)]:
+        for name,obj in [('recording',bucket.blob(audio_path)),('authBackup',account_backup),('dataBackup',data_backup),('audioBackup',audio_backup)]:
             if obj is None:continue
             try:obj.delete(timeout=10);result['cleanup'][name+'Removed']=True
             except Exception as error:
