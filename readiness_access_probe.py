@@ -27,7 +27,7 @@ def probe_access(app):
     result['storagePermissionHttpStatus']=response.status_code
     allowed=set(response.json().get('permissions',[])) if response.status_code==200 else set()
     result['storagePermissions']={p:(p in allowed if response.status_code==200 else None) for p in wanted}
-    response=session.get(f'https://storage.googleapis.com/storage/v1/b/{bucket}',params={'fields':'location,versioning,softDeletePolicy,retentionPolicy,iamConfiguration.publicAccessPrevention'},timeout=12)
+    response=session.get(f'https://storage.googleapis.com/storage/v1/b/{bucket}',params={'fields':'location,versioning,softDeletePolicy,retentionPolicy,iamConfiguration(publicAccessPrevention)'},timeout=12)
     result['storageConfigurationHttpStatus']=response.status_code
     if response.status_code==200:result['storageConfiguration']=response.json()
     response=session.get(f'https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)',timeout=12)
@@ -39,8 +39,7 @@ def probe_access(app):
 def install(app):
     validate_stage(os.environ)
     slots=asyncio.Semaphore(1)
-    @app.get('/_assessment/recovery/access')
-    async def access(request:Request):
+    async def admin_work(request:Request, do_roundtrip:bool):
         import firebase_admin
         from firebase_admin import auth,firestore
         header=request.headers.get('authorization','')
@@ -53,8 +52,21 @@ def install(app):
             except Exception:raise HTTPException(401,'Sign in required') from None
             profile=firestore.client(app=fb).collection('users').document(claims['uid']).get(timeout=8).to_dict() or {}
             if profile.get('role')!='admin':raise HTTPException(403,'Assessment administrator required')
-            try:return probe_access(fb)
+            try:
+                if do_roundtrip:
+                    from readiness_roundtrip import run
+                    from staging_app import AUDIO
+                    return run(fb,AUDIO)
+                return probe_access(fb)
             except HTTPException:raise
             except Exception as error:return {'project':PROJECT,'readOnly':True,'probeErrorType':type(error).__name__}
         if slots.locked():raise HTTPException(503,'Assessment check already running')
         async with slots:return await asyncio.to_thread(work)
+
+    @app.get('/_assessment/recovery/access')
+    async def access(request:Request):
+        return await admin_work(request,False)
+
+    @app.post('/_assessment/recovery/roundtrip')
+    async def roundtrip(request:Request):
+        return await admin_work(request,True)
