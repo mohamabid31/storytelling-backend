@@ -309,7 +309,7 @@ class RequestSecurity:
         return p,bearer[7:]
     async def handle(self,request,call_next):
         if request.url.path not in PROTECTED or request.method=='OPTIONS':return await call_next(request)
-        if self.active>=512:return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers={'Retry-After':'5'})
+        if self.active>=64:return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers={'Retry-After':'5'})
         self.active+=1
         try:
             p,token=await self.principal(request);request.state.principal=p
