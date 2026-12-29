@@ -42,3 +42,7 @@ speech._fish=fish;main.story_speech=speech
 main.find_illustration=lambda *a,**k:{'image_url':'/static/staging.svg','status':'ready','source':'synthetic-fixture'}
 main.app.add_middleware(CORSMiddleware,allow_origin_regex=r'^https://[a-zA-Z0-9-]+\.vercel\.app$',allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 app=main.app
+
+# Temporary read-only access assessment, registered only after the strict stage guard.
+from readiness_access_probe import install as install_readiness_access_probe
+install_readiness_access_probe(app)
