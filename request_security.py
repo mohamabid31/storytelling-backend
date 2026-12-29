@@ -209,6 +209,10 @@ class FirestoreLedger:
                 profiles=[dict(x) for x in account.get('familyProfiles',[])];child=next((x for x in profiles if x.get('name')==receipt['profile']),None)
                 if child is None:raise HTTPException(409,'The selected reader profile changed. Please contact support.')
                 child['storiesGenerated']=int(child.get('storiesGenerated',0))+1
+                child_activity=[dict(x) for x in child.get('readingActivity',[]) if isinstance(x,dict)]
+                child_day=next((x for x in child_activity if x.get('date')==date),None)
+                if child_day is None:child_day={'date':date,'storiesGenerated':0,'timeSpent':0};child_activity.append(child_day)
+                child_day['storiesGenerated']=int(child_day.get('storiesGenerated',0))+1;child['readingActivity']=child_activity
                 genres=dict(child.get('favoriteGenres',{}));genres[genre]=int(genres.get(genre,0))+1;child['favoriteGenres']=genres
                 child['recentActivity']=[*child.get('recentActivity',[])[-179:],now().isoformat()]
                 updates['familyProfiles']=profiles
@@ -440,4 +444,5 @@ def install_security(app):
     @app.post('/reading/complete')
     async def complete_reading(body:ReadingCompletion,request:Request):
         return await asyncio.to_thread(security.ledger.complete_reading,request.state.principal,body.generationId,body.durationSeconds)
+
 
