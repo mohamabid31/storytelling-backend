@@ -29,17 +29,18 @@ def run(action):
    u=checked(s.post(API+NAME+':generateDownloadUrl',json={},timeout=30))['downloadUrl']
    if urlparse(u).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected source host')
    q=requests.get(u,timeout=40);q.raise_for_status();archive=zipfile.ZipFile(io.BytesIO(q.content));actual={i.filename:hashlib.sha256(archive.read(i)).hexdigest() for i in archive.infolist() if not i.is_dir() and not i.filename.startswith('.env') and 'node_modules' not in i.filename.split('/')}
-   limits=['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency','maxInstanceCount','serviceAccountEmail','secretEnvironmentVariables']
+   limits=['availableMemory','availableCpu','timeoutSeconds','maxInstanceRequestConcurrency','maxInstanceCount','serviceAccountEmail','secretEnvironmentVariables']
    return {'state':m.get('state'),'sourceRestored':actual==expected,'configurationRestored':all(m.get('serviceConfig',{}).get(k)==before.get('serviceConfig',{}).get(k) for k in limits),'originalFileCount':len(expected),'currentFileCount':len(actual),'probeModuleAbsent':'independent_probe.cjs' not in actual,'build':m.get('buildConfig',{}).get('build')}
   if action=='inspect':
-   return {'name':m['name'],'state':m.get('state'),'entryPoint':m['buildConfig'].get('entryPoint'),'runtime':m['buildConfig'].get('runtime'),'limits':{k:m['serviceConfig'].get(k) for k in ['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency','maxInstanceCount']},'build':m['buildConfig'].get('build')}
+   return {'name':m['name'],'state':m.get('state'),'entryPoint':m['buildConfig'].get('entryPoint'),'runtime':m['buildConfig'].get('runtime'),'limits':{k:m['serviceConfig'].get(k) for k in ['availableMemory','availableCpu','timeoutSeconds','maxInstanceRequestConcurrency','maxInstanceCount']},'build':m['buildConfig'].get('build')}
   saved=ref.get().to_dict() or {}
   if action=='deploy' and saved.get('deployed'):raise HTTPException(409,'Probe already deployed; poll or restore')
   if action=='restore':
    before=saved.get('before')
    if not before:raise HTTPException(409,'No captured staging baseline')
    limits={k:before['serviceConfig'][k] for k in ['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency']}
-   op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':before['buildConfig']['source']},'serviceConfig':limits},timeout=40));ref.set({'operation':op['name'],'restoring':True},merge=True);return {'operation':op['name']}
+   limits['availableCpu']=before['serviceConfig'].get('availableCpu','1')
+   op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.availableCpu,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':before['buildConfig']['source']},'serviceConfig':limits},timeout=40));ref.set({'operation':op['name'],'restoring':True},merge=True);return {'operation':op['name']}
   if action not in {'deploy','update'}:raise HTTPException(422,'Unknown fixed action')
   if m.get('environment')!='GEN_2' or m['buildConfig'].get('entryPoint')!='whoAmIHttp' or m['buildConfig'].get('runtime')!='nodejs22':raise HTTPException(409,'Unexpected staging function')
   u=checked(s.post(API+NAME+':generateDownloadUrl',json={},timeout=30))['downloadUrl']
@@ -63,7 +64,7 @@ def run(action):
   upload=checked(s.post(API+ROOT+'/functions:generateUploadUrl',json={'environment':'GEN_2'},timeout=30));u=upload['uploadUrl']
   if urlparse(u).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected upload host')
   q=requests.put(u,data=out.getvalue(),headers={'Content-Type':'application/zip'},timeout=40);q.raise_for_status()
-  op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':{'storageSource':upload['storageSource']}},'serviceConfig':{'availableMemory':'512Mi','timeoutSeconds':540,'maxInstanceRequestConcurrency':1}},timeout=40));ref.set({'operation':op['name'],'deployed':True,'probeHash':hashlib.sha256(files['independent_probe.cjs']).hexdigest()},merge=True);return {'operation':op['name'],'baselineFiles':len(hashes),'probeHash':hashlib.sha256(files['independent_probe.cjs']).hexdigest()}
+  op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.availableCpu,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':{'storageSource':upload['storageSource']}},'serviceConfig':{'availableMemory':'512Mi','availableCpu':'1','timeoutSeconds':540,'maxInstanceRequestConcurrency':1}},timeout=40));ref.set({'operation':op['name'],'deployed':True,'probeHash':hashlib.sha256(files['independent_probe.cjs']).hexdigest()},merge=True);return {'operation':op['name'],'baselineFiles':len(hashes),'probeHash':hashlib.sha256(files['independent_probe.cjs']).hexdigest()}
 def install(app):
  if os.getenv('YSW_ENV')!='staging' or os.getenv('FIREBASE_PROJECT_ID')!=PROJECT:raise RuntimeError('Staging only')
  lock=asyncio.Lock()
