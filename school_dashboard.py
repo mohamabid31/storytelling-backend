@@ -35,7 +35,6 @@ def roster(p,school,cursor,start,end):
     with locks.hold(key):
         now=time.monotonic();hit=cache.get(key)
         if hit and hit[0]>now:return hit[1]
-        from google.cloud.firestore_v1 import FieldPath
         q=security.identity.db.collection('students').where('schoolId','==',school).select(FIELDS).order_by('__name__').limit(101)
         if cursor:q=q.start_after({'__name__':security.identity.db.collection('students').document(cursor)})
         snaps=list(q.stream(timeout=15));page=snaps[:100]
