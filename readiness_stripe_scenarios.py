@@ -11,7 +11,7 @@ def profile(fb,uid):
 
 def summary(db,uid,state):
  u=db.document('users/'+uid).get().to_dict() or {};school=db.document('schools/'+uid).get().to_dict() or {}
- keys=['role','orgId','schoolId','plan','subscription','entitlements','usageUsed','usageMonth','extraCreditsRemaining','extraStories','extraCredits','extraStoryCredits','storyBank']
+ keys=['role','orgId','schoolId','plan','subscription','entitlements','usageUsed','usageMonth','extraCreditsRemaining','extraStories','extraCredits','extraStoryCredits','storyBank','addons']
  return {'case':state.get('case'),'customerId':state.get('customerId'),'clockId':state.get('clockId'),'subscriptionId':state.get('subscriptionId'),'user':{k:u[k] for k in keys if k in u},'school':{k:school[k] for k in ['package','subscription','ownerUid'] if k in school}}
 
 def catalogue(fb):
@@ -30,7 +30,7 @@ def catalogue(fb):
 
 def run(fb,body):
  uid=body.get('uid','');case=body.get('case');action=body.get('action')
- if case not in CASES or action not in {'prepare','subscribe','advance','fail-next','inspect','cancel','events','replay','addon-inspect'}:raise HTTPException(422,'Fixed test case/action required')
+ if case not in CASES or action not in {'prepare','subscribe','advance','fail-next','inspect','cancel','events','replay','addon-inspect','replay-addon'}:raise HTTPException(422,'Fixed test case/action required')
  db,user=profile(fb,uid);ref=config_ref(fb).collection('cases').document(uid);saved=ref.get().to_dict() or {}
  if saved and saved.get('case')!=case:raise HTTPException(409,'Fixture case cannot be reassigned')
  if action=='prepare':
@@ -70,13 +70,15 @@ def run(fb,body):
   return result
  if action=='addon-inspect':
   sessions=stripe('GET','checkout/sessions?customer='+saved['customerId']+'&limit=20')['data'];return {'sessions':[{k:s.get(k) for k in ['id','mode','status','payment_status','livemode','amount_total']} for s in sessions],**summary(db,uid,saved)}
- if action=='replay':return replay(fb,db,uid,saved)
+ if action in {'replay','replay-addon'}:return replay(fb,db,uid,saved,action)
 
-def replay(fb,db,uid,saved):
+def replay(fb,db,uid,saved,action):
  import requests,json,hmac,hashlib,base64
  from google.auth.transport.requests import AuthorizedSession
  from readiness_stripe_operations import SECRET_WEBHOOK,WEBHOOK_URL,checked
- events=stripe('GET','events?limit=100')['data'];event=next((e for e in events if e.get('data',{}).get('object',{}).get('customer')==saved['customerId'] and e['type']=='invoice.paid'),None)
+ events=stripe('GET','events?limit=100')['data'];event=next((e for e in events if e.get('data',{}).get('object',{}).get('customer')==saved['customerId'] and e['type']==('checkout.session.completed' if action=='replay-addon' else 'invoice.paid')),None)
+ if action=='replay-addon' and event is None:
+  events=stripe('GET','events?type=checkout.session.completed&limit=100')['data'];event=next((e for e in events if e.get('data',{}).get('object',{}).get('customer')==saved['customerId']),None)
  if not event:raise HTTPException(409,'Actual successful invoice event required')
  with AuthorizedSession(fb.credential.get_credential()) as session:
   cfg=config_ref(fb).get().to_dict();secret=checked(session.get('https://secretmanager.googleapis.com/v1/projects/'+PROJECT+'/secrets/'+SECRET_WEBHOOK+'/versions/'+cfg['webhookVersion']+':access',timeout=20));signing=base64.b64decode(secret['payload']['data']).decode()
