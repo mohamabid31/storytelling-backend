@@ -240,6 +240,7 @@ async function writeUserSubscription(uid, email, sub) {
   const pkg = derivePackage(price, product, qty);
   const schoolTarget=await require('./school-subscription-target').verifiedSchoolTarget(db,uid,pkg,sub);
   if(schoolTarget){await writeOrgSubscription(schoolTarget,sub);return;}
+  if(await require('./funded-subscription').preserveUnfundedStatus(db,{uid},sub,stripe))return;
   const inferredSeats = inferSeatsFromPackageKey(pkg.packageKey);
   if (!pkg.seats?.students || pkg.seats.students <= 0) {
     pkg.seats = { ...(pkg.seats || {}), students: inferredSeats };
@@ -357,6 +358,7 @@ async function mirrorOrgSubscriptionToAdmins(orgId, summary) {
 
 async function writeOrgSubscription(orgId, sub) {
   const stripe = getStripe();
+  if(await require('./funded-subscription').preserveUnfundedStatus(db,{orgId},sub,stripe))return;
   const item = sub.items.data[0];
   const price = item?.price || null;
   const product =
