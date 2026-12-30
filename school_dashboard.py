@@ -54,10 +54,17 @@ def roster(p,school,cursor,start,end,history=False,metrics=False):
         if hit and hit[0]>now:return hit[1]
         q=security.identity.db.collection('students').where('schoolId','==',school)
         if classes is not None and len(classes)==1:q=q.where('className','==',next(iter(classes)))
-        q=q.select(FIELDS).order_by('__name__').limit(101)
+        q=q.select(FIELDS).order_by('__name__').limit(251)
         if cursor:q=q.start_after({'__name__':security.identity.db.collection('students').document(cursor)})
-        snaps=list(q.stream(timeout=15));page=snaps[:100]
-        result={'students':[compact(s,start,end,history,metrics) for s in page if classes is None or (s.to_dict() or {}).get('className') in classes], 'nextCursor':page[-1].id if len(snaps)>100 else None,'asOfUnix':int(time.time())}
+        rows=[];last_id=None;more=False
+        # Consume the query stream one document at a time. Do not retain a page
+        # of full history-bearing snapshots just to return compact summaries.
+        for index,snap in enumerate(q.stream(timeout=15)):
+            if index==250:more=True;break
+            last_id=snap.id
+            if classes is None or (snap.to_dict() or {}).get('className') in classes:
+                rows.append(compact(snap,start,end,history,metrics))
+        result={'students':rows,'nextCursor':last_id if more else None,'asOfUnix':int(time.time())}
         if len(cache)>=128:
             for k in list(cache):
                 if cache[k][0]<=now:cache.pop(k,None)
