@@ -4,6 +4,8 @@ from fastapi import Request,HTTPException
 from pydantic import BaseModel,Field
 from request_security import security
 PROJECT='ysw-january-staging'
+def unbase64(value):
+ return base64.b64decode(value+'='*((-len(value))%4),altchars=b'-_',validate=True)
 class Execute(BaseModel):
  job:str=Field(pattern=r'^[a-f0-9]{32}$')
  confirmedProbeLogin:bool
@@ -17,10 +19,10 @@ def context():
 def rows(app,auth):
  return [{'uid':u.uid,'email':u.email,'emailVerified':u.email_verified,'displayName':u.display_name,'phoneNumber':u.phone_number,'photoURL':u.photo_url,'disabled':u.disabled,'customClaims':u.custom_claims,'createdAt':u.user_metadata.creation_timestamp,'lastSignInAt':u.user_metadata.last_sign_in_timestamp,'passwordHash':u.password_hash,'passwordSalt':u.password_salt,'providers':sorted(p.provider_id for p in u.provider_data)} for u in auth.list_users(max_results=1000,app=app).iterate_all()]
 def imports(auth,data):
- return [auth.ImportUserRecord(uid=r['uid'],email=r['email'],email_verified=r['emailVerified'],display_name=r['displayName'],phone_number=r['phoneNumber'],photo_url=r['photoURL'],disabled=r['disabled'],custom_claims=r['customClaims'],user_metadata=auth.UserMetadata(creation_timestamp=r['createdAt'],last_sign_in_timestamp=r['lastSignInAt']),password_hash=base64.b64decode(r['passwordHash']),password_salt=base64.b64decode(r['passwordSalt'])) for r in data]
+ return [auth.ImportUserRecord(uid=r['uid'],email=r['email'],email_verified=r['emailVerified'],display_name=r['displayName'],phone_number=r['phoneNumber'],photo_url=r['photoURL'],disabled=r['disabled'],custom_claims=r['customClaims'],user_metadata=auth.UserMetadata(creation_timestamp=r['createdAt'],last_sign_in_timestamp=r['lastSignInAt']),password_hash=unbase64(r['passwordHash']),password_salt=unbase64(r['passwordSalt'])) for r in data]
 def algorithm(auth,c):
  if c.get('algorithm')!='SCRYPT':raise RuntimeError('Unexpected established hash algorithm')
- return auth.UserImportHash.scrypt(key=base64.b64decode(c['signerKey']),rounds=int(c['rounds']),memory_cost=int(c['memoryCost']),salt_separator=base64.b64decode(c['saltSeparator']))
+ return auth.UserImportHash.scrypt(key=unbase64(c['signerKey']),rounds=int(c['rounds']),memory_cost=int(c['memoryCost']),salt_separator=unbase64(c['saltSeparator']))
 def prepare(witness):
  from google.auth.transport.requests import AuthorizedSession
  app,auth,db,bucket=context();data=rows(app,auth)
@@ -57,7 +59,7 @@ def execute(job):
    result=auth.import_users(records,hash_alg=alg,app=app)
   ref.update({'phase':'imported' if result and not result.failure_count else 'restore-failed','importSuccess':result.success_count if result else 0,'importFailure':result.failure_count if result else len(records)})
  restored=rows(app,auth)
- def canonical(r):return {k:v for k,v in r.items() if k!='lastSignInAt'}
+ def canonical(r):return {k:(unbase64(v).hex() if k in {'passwordHash','passwordSalt'} else v) for k,v in r.items() if k!='lastSignInAt'}
  expected={r['uid']:canonical(r) for r in data};actual={r['uid']:canonical(r) for r in restored};matches=expected==actual
  out={'scope':'Complete managed synthetic staging Auth directory backup/delete/import/verify; no production, Firestore application data, provider or paid AI changes','originalAccounts':len(data),'deletedIncludingProbe':deleted.success_count if deleted else 0,'deleteErrors':deleted.failure_count if deleted else 1,'restoredAccounts':len(restored),'importSuccess':result.success_count,'importErrors':result.failure_count,'allUidsEmailsHashesSaltsClaimsFlagsCreationAndProvidersMatch':matches,'restoreSeconds':round(time.monotonic()-t,3),'backupVerified':True,'backupPrivateTokenAbsent':True,'passed':matches and deleted is not None and deleted.failure_count==0 and result.failure_count==0}
  ref.update({'phase':'complete' if out['passed'] else 'verification-failed','safeResult':out});return out
