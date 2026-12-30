@@ -44,3 +44,6 @@ main.app.add_middleware(CORSMiddleware,allow_origin_regex=r'^https://[a-zA-Z0-9-
 app=main.app
 
 # Temporary read-only access assessment, registered only after the strict stage guard.
+
+from recovery_audit import install as install_recovery_audit
+install_recovery_audit(app)
