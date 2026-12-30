@@ -47,3 +47,6 @@ app=main.app
 
 
 
+
+from readiness_cancel_probe import install as install_cancel_probe
+install_cancel_probe(app)
