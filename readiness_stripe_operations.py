@@ -131,7 +131,7 @@ def apply_renewal_fix(fb,session,name):
  import requests
  if name not in {'stripeWebhook','refreshSubscriptionDates','createPortalSession'}:raise HTTPException(422,'Only existing renewal writers are accepted')
  m,files,h=source(session,name)
- if digest(files.get('staging-entry.cjs',b''))!=ENTRY_SHA or digest(files.get('stripe.js',b'')) not in {'014cc11eb7b47f1f473c7686d286087451f271294225cb1002c83ade87811958','98ea0dbbf496a10927db2dc61337657a3e96e274a530c6c0875f4d240173bf51','5c911695233500ea40d33f05967d25c1b906310a35ee399d223b85b774ca5cd5'}:raise HTTPException(409,'Reviewed deployed billing baseline required')
+ if digest(files.get('staging-entry.cjs',b''))!=ENTRY_SHA or digest(files.get('stripe.js',b'')) not in {'014cc11eb7b47f1f473c7686d286087451f271294225cb1002c83ade87811958','98ea0dbbf496a10927db2dc61337657a3e96e274a530c6c0875f4d240173bf51','5c911695233500ea40d33f05967d25c1b906310a35ee399d223b85b774ca5cd5','46fe84efa64e2fa3b7fe77a7a66aafe6969c5ad2abe068678159c60d848b4e76'}:raise HTTPException(409,'Reviewed deployed billing baseline required')
  for dest,(filename,want) in RENEWAL_FILES.items():
   value=Path(__file__).with_name(filename).read_bytes()
   if digest(value)!=want:raise HTTPException(409,'Fixed renewal patch hash mismatch')
@@ -146,4 +146,4 @@ def apply_renewal_fix(fb,session,name):
  config_ref(fb).collection('functions').document(name).set({'renewalFixBeforeSource':m['buildConfig']['source'],'operation':op['name'],'renewalFixHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}},merge=True)
  return {'name':name,'operation':op['name'],'done':op.get('done',False),'patchHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}}
 
-RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '46fe84efa64e2fa3b7fe77a7a66aafe6969c5ad2abe068678159c60d848b4e76'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '80b3d04e93f46257f44b67021ce6f233a9b884914704ca60a796173c03551e4b'], 'funded-subscription.js': ['readiness_billing_funded.js', 'de57f3c4b152fa0029bd78f520819cec2a29164a83c4115f98b50f8780544db0']}
+RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '9864a5be62c8d63ac4619198c342d247370f8619f87da84d7ff8b5666c3da5a1'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '80b3d04e93f46257f44b67021ce6f233a9b884914704ca60a796173c03551e4b'], 'funded-subscription.js': ['readiness_billing_funded.js', 'de57f3c4b152fa0029bd78f520819cec2a29164a83c4115f98b50f8780544db0']}
