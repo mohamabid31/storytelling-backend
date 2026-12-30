@@ -166,6 +166,15 @@ class FirestoreLedger:
             if existing.exists:
                 d=existing.to_dict()
                 if d.get('fingerprint')!=fingerprint:raise HTTPException(409,'This request ID was already used for different story choices.')
+                touched=d.get('updatedAt') or d.get('createdAt')
+                stale=hasattr(touched,'timestamp') and now().timestamp()-touched.timestamp()>300
+                if stale and d.get('state') in {'started','debit_started','generating'}:
+                    if d['state']=='generating':
+                        recovery={'state':'release_pending','generationErrorStatus':503,'updatedAt':now()}
+                        tx.update(target,recovery)
+                        return False,{**d,**recovery}
+                    tx.update(target,{'state':'started','updatedAt':now()})
+                    return True,{**d,'state':'started'}
                 if d.get('state')=='reserve_uncertain':
                     # No provider was dispatched before this marker. Claim the
                     # recovery atomically, then reuse the same quota receipt.
@@ -176,7 +185,7 @@ class FirestoreLedger:
             tx.create(target,data);return True,data
         return claim(self.db.transaction(max_attempts=20))
     def unlock(self,p,key):return None  # Each request has an atomic allowance receipt; independent family readers can run concurrently.
-    def update(self,p,key,**fields):self.ref(p.uid,key).update(fields)
+    def update(self,p,key,**fields):self.ref(p.uid,key).update({**fields,'updatedAt':now()})
     def context(self,p,key):
         data=self.ref(p.uid,key).get().to_dict()
         if not data or data.get('uid')!=p.uid or data.get('state')!='ready':raise HTTPException(403,'Open a story from your own account to use this activity.')
@@ -413,6 +422,11 @@ class RequestSecurity:
             quota_confirmed=True
             await asyncio.to_thread(self.ledger.finish_generation,p,key,payload)
             status=200;return JSONResponse(payload,status,headers={'Cache-Control':'no-store'})
+        except asyncio.CancelledError:
+            if owner and not result_stored:
+                recovery='reserve_uncertain' if phase=='reserve' else 'release_pending' if phase in {'provider','release'} else 'started'
+                await asyncio.shield(asyncio.to_thread(self.ledger.update,p,key,state=recovery,generationErrorStatus=503))
+            raise
         except HTTPException as exc:
             status,payload=exc.status_code,{'detail':exc.detail}
             if owner and not result_stored:
