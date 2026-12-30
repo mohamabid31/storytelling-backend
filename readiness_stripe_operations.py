@@ -116,6 +116,7 @@ def run(fb,action,name=None):
  with AuthorizedSession(fb.credential.get_credential()) as session:
   if action=='inspect':
    m,f,h=source(session,name);return summary(m,f,h)
+  if action=='renewal-fix':return apply_renewal_fix(fb,session,name)
   if action=='configure':return configure(fb,session)
   if action=='deploy':return deploy(fb,session,name)
   if action=='poll':
@@ -124,3 +125,25 @@ def run(fb,action,name=None):
    if not opname.startswith(PARENT+'/operations/'):raise HTTPException(409,'No recorded staging operation')
    op=checked(session.get(API+opname,timeout=25));return {'name':opname,'done':op.get('done',False),'error':op.get('error'),'state':op.get('response',{}).get('state')}
   raise HTTPException(422,'Unknown fixed assessment action')
+
+def apply_renewal_fix(fb,session,name):
+ from pathlib import Path
+ import requests
+ if name not in {'stripeWebhook','refreshSubscriptionDates'}:raise HTTPException(422,'Only existing renewal writers are accepted')
+ m,files,h=source(session,name)
+ if digest(files.get('staging-entry.cjs',b''))!=ENTRY_SHA or digest(files.get('stripe.js',b''))!='014cc11eb7b47f1f473c7686d286087451f271294225cb1002c83ade87811958':raise HTTPException(409,'Reviewed deployed billing baseline required')
+ for dest,(filename,want) in RENEWAL_FILES.items():
+  value=Path(__file__).with_name(filename).read_bytes()
+  if digest(value)!=want:raise HTTPException(409,'Fixed renewal patch hash mismatch')
+  files[dest]=value
+ out=io.BytesIO()
+ with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
+  for k,v in sorted(files.items()):z.writestr(k,v)
+ upload=checked(session.post(API+PARENT+'/functions:generateUploadUrl',json={'environment':'GEN_2'},timeout=25));url=upload['uploadUrl']
+ if urlparse(url).hostname!='storage.googleapis.com' or urlparse(url).scheme!='https':raise HTTPException(502,'Unexpected upload host')
+ q=requests.put(url,data=out.getvalue(),headers={'Content-Type':'application/zip'},timeout=40);q.raise_for_status()
+ op=checked(session.patch(API+m['name'],params={'updateMask':'buildConfig.source'},json={'name':m['name'],'buildConfig':{'source':{'storageSource':upload['storageSource']}}},timeout=40))
+ config_ref(fb).collection('functions').document(name).set({'renewalFixBeforeSource':m['buildConfig']['source'],'operation':op['name'],'renewalFixHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}},merge=True)
+ return {'name':name,'operation':op['name'],'done':op.get('done',False),'patchHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}}
+
+RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '2acbf09fe41121a6b1af5ae390ef9a1c2b1e7d26a7de82665c433acca81103bd'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '7b2f474855fcc336701225d36b6aa3f52852b5c91862e5b3f705b00d7d012c19']}
