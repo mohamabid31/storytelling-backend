@@ -12,4 +12,5 @@ async function verifiedSchoolTarget(db,uid,pkg,sub){
  if(!customer||!expected||customer!==expected)throw Error('School billing customer mismatch');
  return org;
 }
-module.exports={verifiedSchoolTarget};
+function schoolPerStudentCap(meta={}){return Number(meta.per_student_cap||meta.perStudentCap||0)||Number(meta.story_quota_month||0)||40;}
+module.exports={verifiedSchoolTarget,schoolPerStudentCap};
