@@ -1062,13 +1062,8 @@ exports.createPortalSession = onCall(
       return_url: clientReturnUrl,
     };
 
-    // If we have an active subscription, deep-link to the “Update plan” flow.
-    if (subscriptionId) {
-      sessionParams.flow_data = {
-        type: "subscription_update",
-        subscription: subscriptionId,
-      };
-    }
+    // Use the configured portal home, as the HTTP journey does. This preserves
+    // configured billing options without requiring a plan-update deep-link.
 
     const session = await stripe.billingPortal.sessions.create(sessionParams);
     return { url: session.url };
