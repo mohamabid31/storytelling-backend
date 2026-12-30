@@ -46,5 +46,3 @@ app=main.app
 # Temporary read-only access assessment, registered only after the strict stage guard.
 
 
-from readiness_stripe_stage import install as install_stripe_assessment
-install_stripe_assessment(app)
