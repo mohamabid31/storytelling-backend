@@ -6,7 +6,7 @@ from request_security import security
 
 def install(app):
  if os.getenv('YSW_ENV')!='staging' or os.getenv('FIREBASE_PROJECT_ID')!='ysw-january-staging':raise RuntimeError('Isolated staging only')
- jobs={};active=False
+ jobs={};active=False;queue=asyncio.Queue(maxsize=1);worker_task=None
  async def admin(request):
   p,_=await security.principal(request)
   if p.role!='admin':raise HTTPException(403,'Assessment administrator required.')
@@ -34,6 +34,18 @@ def install(app):
    finally:
     def p95(vals):return sorted(vals)[max(0,math.ceil(.95*len(vals))-1)] if vals else None
     jobs[key]={'state':'done','count':len(tokens),'wait_for_busy':wait,'complete':sum(x['complete'] for x in rows),'busy':sum(x['busy'] for x in rows),'transport_errors':sum('transport_error'in x for x in rows),'story_p95_ms':p95([x['story_ms'] for x in rows if x['complete']]),'four_step_p95_ms':p95([x['total_ms'] for x in rows if x['complete']]),'outcomes':rows,'scope':'250 independent HTTP/1.1 public HTTPS connections from same hosted staging machine, no workspace egress proxy. Generator overhead is colocated; timings are not remote browser WAN measurements. All Firebase authentication/allowance/receipt entry points used; AI mocked.'};active=False
+ async def worker():
+  while True:
+   key,tokens,wait=await queue.get()
+   try:await run(key,tokens,wait)
+   finally:queue.task_done()
+ @app.on_event('startup')
+ async def begin_worker():
+  nonlocal worker_task
+  worker_task=asyncio.create_task(worker())
+ @app.on_event('shutdown')
+ async def end_worker():
+  if worker_task:worker_task.cancel()
  @app.post('/_readiness/load')
  async def start(request:Request):
   nonlocal active
@@ -44,7 +56,7 @@ def install(app):
   import json
   body=json.loads(raw);tokens=body.get('tokens',[])
   if not isinstance(tokens,list) or not 1<=len(tokens)<=250 or any(not isinstance(t,str) or len(t)>8192 for t in tokens):raise HTTPException(422,'Invalid synthetic pupil tokens.')
-  active=True;key=secrets.token_urlsafe(24);jobs[key]={'state':'running'};asyncio.create_task(run(key,tokens,bool(body.get('wait',False))))
+  active=True;key=secrets.token_urlsafe(24);jobs[key]={'state':'running'};queue.put_nowait((key,tokens,bool(body.get('wait',False))))
   return {'job':key}
  @app.get('/_readiness/load/{key}')
  async def result(key:str,request:Request):
