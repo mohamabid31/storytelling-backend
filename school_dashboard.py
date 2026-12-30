@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from provider_pool import ProviderPool
 from request_security import security,KeyedLocks
 
-FIELDS=('firstName','lastName','className','schoolId','orgId','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres','readingActivity','activityLog')
+FIELDS=('firstName','lastName','className','schoolId','orgId','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres','readingActivity','activityLog','lastRead')
 SAFE=('firstName','lastName','className','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres')
 cache={};locks=KeyedLocks();pool=ProviderPool(workers=2,waiters=16,queue_timeout=5,work_timeout=20)
 
@@ -34,6 +34,7 @@ def event_date(x):
 def compact(s,start,end,detail=False,metrics=False):
     d=s.to_dict() or {};out={k:d[k] for k in SAFE if k in d};out['id']=s.id
     activity=[x for x in (d.get('readingActivity') or d.get('activityLog') or []) if isinstance(x,dict)]
+    out['lastRead']=event_date({'date':d.get('lastRead')}) or max((event_date(x) for x in activity),default='')
     out['periodUsed']=sum(float(x.get('storiesGenerated',0) or 0) for x in activity if start<=event_date(x)[:10]<end)
     if detail:out['readingActivity']=[{'date':event_date(x),**{k:x[k] for k in ('storiesGenerated','timeSpent') if k in x}} for x in activity]
     if metrics:
