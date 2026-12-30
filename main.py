@@ -859,3 +859,6 @@ if __name__ == "__main__":
 
 from request_security import install_security
 install_security(app)
+
+from school_dashboard import install as install_dashboard
+install_dashboard(app)
