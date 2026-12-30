@@ -130,6 +130,7 @@ class ExistingAllowances:
                 if attempt==1:raise HTTPException(503,'Allowance confirmation is unavailable. Keep the same request ID for recovery.')
             await asyncio.sleep(.2)
 
+        if action=='release' and response.status_code==404:return {'ok':True,'state':'absent'}
         if response.status_code in (401,403):raise HTTPException(response.status_code,'Your account could not be authorised.')
         if response.status_code in (402,429):raise HTTPException(429,'There are no story credits available for this period.')
         if response.status_code>=400 or data.get('ok') is not True:raise HTTPException(503,'Allowance confirmation is unavailable. Please contact support.')
@@ -166,6 +167,13 @@ class FirestoreLedger:
             if existing.exists:
                 d=existing.to_dict()
                 if d.get('fingerprint')!=fingerprint:raise HTTPException(409,'This request ID was already used for different story choices.')
+                # A dead worker must not strand a pupil's reserved allowance forever.
+                # Five minutes exceeds the bounded provider/allowance execution windows.
+                touched=d.get('updatedAt') or d.get('createdAt')
+                if d.get('state') in {'started','debit_started','generating'} and hasattr(touched,'timestamp') and now().timestamp()-touched.timestamp()>300:
+                    recovery={'state':'failed' if d.get('state')=='started' else 'release_pending','generationErrorStatus':503,'errorStatus':503,'error':'The interrupted story could not be completed. Please try again.','newRequestAllowed':True,'updatedAt':now()}
+                    tx.update(target,recovery)
+                    return False,{**d,**recovery}
                 if d.get('state')=='reserve_uncertain':
                     # No provider was dispatched before this marker. Claim the
                     # recovery atomically, then reuse the same quota receipt.
@@ -176,7 +184,7 @@ class FirestoreLedger:
             tx.create(target,data);return True,data
         return claim(self.db.transaction(max_attempts=20))
     def unlock(self,p,key):return None  # Each request has an atomic allowance receipt; independent family readers can run concurrently.
-    def update(self,p,key,**fields):self.ref(p.uid,key).update(fields)
+    def update(self,p,key,**fields):self.ref(p.uid,key).update({**fields,'updatedAt':now()})
     def context(self,p,key):
         data=self.ref(p.uid,key).get().to_dict()
         if not data or data.get('uid')!=p.uid or data.get('state')!='ready':raise HTTPException(403,'Open a story from your own account to use this activity.')
