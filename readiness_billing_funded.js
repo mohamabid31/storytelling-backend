@@ -2,8 +2,9 @@
 async function funded(stripe,sub){
  if(sub?.status==='trialing')return true;
  if(sub?.status!=='active'||!sub.latest_invoice)return false;
- const invoice=typeof sub.latest_invoice==='string'?await stripe.invoices.retrieve(sub.latest_invoice):sub.latest_invoice;
- return invoice?.paid===true&&invoice?.status==='paid';
+ const invoice=await stripe.invoices.retrieve(typeof sub.latest_invoice==='string'?sub.latest_invoice:sub.latest_invoice.id);
+ const coversPeriod=(invoice?.lines?.data||[]).some(line=>Number(line?.period?.end)>=Number(sub.current_period_end));
+ return invoice?.paid===true&&invoice?.status==='paid'&&coversPeriod;
 }
 async function preserveUnfundedStatus(db,{uid,orgId},sub,stripe){
  if(await funded(stripe,sub))return false;
