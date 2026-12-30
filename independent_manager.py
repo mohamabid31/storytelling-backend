@@ -40,16 +40,22 @@ def run(action):
    if not before:raise HTTPException(409,'No captured staging baseline')
    limits={k:before['serviceConfig'][k] for k in ['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency']}
    limits['availableCpu']=before['serviceConfig'].get('availableCpu','1')
-   from urllib.parse import quote
-   src=before['buildConfig']['source']['storageSource']
-   params={'alt':'media'}
-   if src.get('generation'):params['generation']=src['generation']
-   q=s.get('https://storage.googleapis.com/storage/v1/b/'+quote(src['bucket'],safe='')+'/o/'+quote(src['object'],safe=''),params=params,timeout=40);q.raise_for_status()
-   z=zipfile.ZipFile(io.BytesIO(q.content));original={i.filename:hashlib.sha256(z.read(i)).hexdigest() for i in z.infolist() if not i.is_dir() and not i.filename.startswith('.env') and 'node_modules' not in i.filename.split('/')}
+   u=checked(s.post(API+NAME+':generateDownloadUrl',json={},timeout=30))['downloadUrl']
+   if urlparse(u).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected source host')
+   q=requests.get(u,timeout=40);q.raise_for_status()
+   z=zipfile.ZipFile(io.BytesIO(q.content));files={i.filename:z.read(i) for i in z.infolist() if not i.is_dir()}
+   files.pop('independent_probe.cjs',None)
+   entry=json.loads(files['package.json']).get('main','index.js')
+   suffix=b"\nmodule.exports.whoAmIHttp = require('./independent_probe.cjs')(module.exports.whoAmIHttp);\n"
+   if files[entry].endswith(suffix):files[entry]=files[entry][:-len(suffix)]
+   original={k:hashlib.sha256(v).hexdigest() for k,v in files.items() if not k.startswith('.env') and 'node_modules' not in k.split('/')}
    if original!=saved['beforeHashes']:raise HTTPException(409,'Original source archive no longer matches baseline')
+   restored=io.BytesIO()
+   with zipfile.ZipFile(restored,'w',zipfile.ZIP_DEFLATED) as archive:
+    for k,v in files.items():archive.writestr(k,v)
    upload=checked(s.post(API+ROOT+'/functions:generateUploadUrl',json={'environment':'GEN_2'},timeout=30))
    if urlparse(upload['uploadUrl']).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected upload host')
-   put=requests.put(upload['uploadUrl'],data=q.content,headers={'Content-Type':'application/zip'},timeout=40);put.raise_for_status()
+   put=requests.put(upload['uploadUrl'],data=restored.getvalue(),headers={'Content-Type':'application/zip'},timeout=40);put.raise_for_status()
    before['buildConfig']['source']={'storageSource':upload['storageSource']}
    op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.availableCpu,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':before['buildConfig']['source']},'serviceConfig':limits},timeout=40));ref.set({'operation':op['name'],'restoring':True},merge=True);return {'operation':op['name']}
   if action not in {'deploy','update'}:raise HTTPException(422,'Unknown fixed action')
