@@ -48,3 +48,12 @@ def install(app):
   async with slots:return await asyncio.to_thread(work)
  @app.get('/_assessment/stripe/preflight')
  async def check(request:Request):return await admin(request,preflight)
+
+ @app.get('/_assessment/stripe/catalogue')
+ async def catalogue(request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'catalogue'))
+ @app.get('/_assessment/stripe/functions/{name}')
+ async def inspect(name:str,request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'inspect',name))
