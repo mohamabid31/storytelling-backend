@@ -129,9 +129,9 @@ def run(fb,action,name=None):
 def apply_renewal_fix(fb,session,name):
  from pathlib import Path
  import requests
- if name not in {'stripeWebhook','refreshSubscriptionDates'}:raise HTTPException(422,'Only existing renewal writers are accepted')
+ if name not in {'stripeWebhook','refreshSubscriptionDates','createPortalSession'}:raise HTTPException(422,'Only existing renewal writers are accepted')
  m,files,h=source(session,name)
- if digest(files.get('staging-entry.cjs',b''))!=ENTRY_SHA or digest(files.get('stripe.js',b''))!='014cc11eb7b47f1f473c7686d286087451f271294225cb1002c83ade87811958':raise HTTPException(409,'Reviewed deployed billing baseline required')
+ if digest(files.get('staging-entry.cjs',b''))!=ENTRY_SHA or digest(files.get('stripe.js',b'')) not in {'014cc11eb7b47f1f473c7686d286087451f271294225cb1002c83ade87811958','98ea0dbbf496a10927db2dc61337657a3e96e274a530c6c0875f4d240173bf51'}:raise HTTPException(409,'Reviewed deployed billing baseline required')
  for dest,(filename,want) in RENEWAL_FILES.items():
   value=Path(__file__).with_name(filename).read_bytes()
   if digest(value)!=want:raise HTTPException(409,'Fixed renewal patch hash mismatch')
@@ -146,4 +146,4 @@ def apply_renewal_fix(fb,session,name):
  config_ref(fb).collection('functions').document(name).set({'renewalFixBeforeSource':m['buildConfig']['source'],'operation':op['name'],'renewalFixHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}},merge=True)
  return {'name':name,'operation':op['name'],'done':op.get('done',False),'patchHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}}
 
-RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '98ea0dbbf496a10927db2dc61337657a3e96e274a530c6c0875f4d240173bf51'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '7b2f474855fcc336701225d36b6aa3f52852b5c91862e5b3f705b00d7d012c19'], 'funded-subscription.js': ['readiness_billing_funded.js', 'de57f3c4b152fa0029bd78f520819cec2a29164a83c4115f98b50f8780544db0']}
+RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '5c911695233500ea40d33f05967d25c1b906310a35ee399d223b85b774ca5cd5'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '7b2f474855fcc336701225d36b6aa3f52852b5c91862e5b3f705b00d7d012c19'], 'funded-subscription.js': ['readiness_billing_funded.js', 'de57f3c4b152fa0029bd78f520819cec2a29164a83c4115f98b50f8780544db0']}
