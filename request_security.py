@@ -290,7 +290,7 @@ class ReadingCompletion(BaseModel):
     durationSeconds:int=Field(ge=0,le=7200)
 
 class RequestSecurity:
-    def __init__(self):self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={};self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={};self.generation_slots=asyncio.Semaphore(8)
+    def __init__(self):self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={};self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={};self.generation_slots=asyncio.Semaphore(16)
     @property
     def identity(self):
         if self._identity is None:self._identity=FirebaseIdentity()
