@@ -290,7 +290,7 @@ class ReadingCompletion(BaseModel):
     durationSeconds:int=Field(ge=0,le=7200)
 
 class RequestSecurity:
-    def __init__(self):self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={};self.auth_slots=asyncio.Semaphore(32);self.active=0;self.rates={};self.generation_slots=asyncio.Semaphore(8)
+    def __init__(self):self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={};self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={};self.generation_slots=asyncio.Semaphore(8)
     @property
     def identity(self):
         if self._identity is None:self._identity=FirebaseIdentity()
@@ -309,8 +309,10 @@ class RequestSecurity:
         return p,bearer[7:]
     async def handle(self,request,call_next):
         if request.url.path not in PROTECTED or request.method=='OPTIONS':return await call_next(request)
-        if self.active>=64:return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers={'Retry-After':'5'})
+        is_generation=request.url.path=='/generate'
+        if self.active>=64 or (is_generation and self.generation_active>=32):return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers={'Retry-After':'5'})
         self.active+=1
+        if is_generation:self.generation_active+=1
         try:
             p,token=await self.principal(request);request.state.principal=p
             parts=[];size=0
@@ -344,7 +346,9 @@ class RequestSecurity:
             return response
         except HTTPException as exc:return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
         except Exception:return JSONResponse({'detail':'The service is temporarily unavailable. Please try again later.'},503)
-        finally:self.active-=1
+        finally:
+            self.active-=1
+            if is_generation:self.generation_active-=1
     async def generate(self,request,call_next,p,token,data):
         # Validate before consuming credits; use the same model the real endpoint uses.
         from main import StoryRequest
