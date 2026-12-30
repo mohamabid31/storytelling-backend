@@ -1,12 +1,12 @@
 """Bounded, projected dashboard reads. No credentials, saved stories or recordings returned."""
 import asyncio,re,time
-from datetime import date
+from datetime import date,datetime,timezone
 from fastapi import HTTPException,Request,Query
 from fastapi.responses import JSONResponse
 from provider_pool import ProviderPool
 from request_security import security,KeyedLocks
 
-FIELDS=('firstName','lastName','className','schoolId','orgId','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres','readingActivity')
+FIELDS=('firstName','lastName','className','schoolId','orgId','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres','readingActivity','activityLog')
 SAFE=('firstName','lastName','className','storiesRead','storiesGenerated','totalReadingTime','genresExplored','favoriteGenres')
 cache={};locks=KeyedLocks();pool=ProviderPool(workers=2,waiters=16,queue_timeout=5,work_timeout=20)
 
@@ -22,23 +22,34 @@ def scope(p,school):
         if not classes:raise HTTPException(403,'Your account has no assigned class.')
     return school,classes
 
+def event_date(x):
+    value=x.get('date') or x.get('ts') or x.get('time')
+    if hasattr(value,'isoformat'):return value.isoformat()
+    if isinstance(value,dict):value=value.get('_seconds',value.get('seconds'))
+    if isinstance(value,(int,float)):
+        try:return datetime.fromtimestamp(value/1000 if value>1e12 else value,timezone.utc).isoformat()
+        except (ValueError,OverflowError,OSError):return ''
+    return str(value or '')
+
 def compact(s,start,end,detail=False):
     d=s.to_dict() or {};out={k:d[k] for k in SAFE if k in d};out['id']=s.id
-    activity=[x for x in d.get('readingActivity',[]) if isinstance(x,dict)]
-    out['periodUsed']=sum(float(x.get('storiesGenerated',0) or 0) for x in activity if start<=str(x.get('date',''))[:10]<end)
-    if detail:out['readingActivity']=[{k:x[k] for k in ('date','storiesGenerated','timeSpent') if k in x} for x in activity]
+    activity=[x for x in (d.get('readingActivity') or d.get('activityLog') or []) if isinstance(x,dict)]
+    out['periodUsed']=sum(float(x.get('storiesGenerated',0) or 0) for x in activity if start<=event_date(x)[:10]<end)
+    if detail:out['readingActivity']=[{'date':event_date(x),**{k:x[k] for k in ('storiesGenerated','timeSpent') if k in x}} for x in activity]
     return out
 
-def roster(p,school,cursor,start,end):
+def roster(p,school,cursor,start,end,history=False):
     school,classes=scope(p,school)
-    key=(p.uid,school,cursor,start,end,tuple(sorted(classes or [])))
+    key=(p.uid,school,cursor,start,end,tuple(sorted(classes or [])),history)
     with locks.hold(key):
         now=time.monotonic();hit=cache.get(key)
         if hit and hit[0]>now:return hit[1]
-        q=security.identity.db.collection('students').where('schoolId','==',school).select(FIELDS).order_by('__name__').limit(101)
+        q=security.identity.db.collection('students').where('schoolId','==',school)
+        if classes is not None and len(classes)==1:q=q.where('className','==',next(iter(classes)))
+        q=q.select(FIELDS).order_by('__name__').limit(101)
         if cursor:q=q.start_after({'__name__':security.identity.db.collection('students').document(cursor)})
         snaps=list(q.stream(timeout=15));page=snaps[:100]
-        result={'students':[compact(s,start,end) for s in page if classes is None or (s.to_dict() or {}).get('className') in classes], 'nextCursor':page[-1].id if len(snaps)>100 else None,'asOfUnix':int(time.time())}
+        result={'students':[compact(s,start,end,history) for s in page if classes is None or (s.to_dict() or {}).get('className') in classes], 'nextCursor':page[-1].id if len(snaps)>100 else None,'asOfUnix':int(time.time())}
         if len(cache)>=128:
             for k in list(cache):
                 if cache[k][0]<=now:cache.pop(k,None)
@@ -55,13 +66,13 @@ def detail(p,school,uid):
 
 def install(app):
     @app.get('/school-dashboard/roster')
-    async def page(request:Request,school:str=Query('',max_length=128),cursor:str=Query('',pattern=r'^[A-Za-z0-9_-]{0,128}$'),start:str=Query(...),end:str=Query(...)):
+    async def page(request:Request,school:str=Query('',max_length=128),cursor:str=Query('',pattern=r'^[A-Za-z0-9_-]{0,128}$'),start:str=Query(...),end:str=Query(...),history:bool=False):
         try:
             a=date.fromisoformat(start);b=date.fromisoformat(end)
             if not 0<(b-a).days<=366:raise ValueError()
         except ValueError:raise HTTPException(422,'Choose a valid dashboard date range.')
         p,_=await security.principal(request)
-        result=await pool.call(roster,p,school,cursor,start,end)
+        result=await pool.call(roster,p,school,cursor,start,end,history)
         return JSONResponse(result,headers={'Cache-Control':'private, no-store'})
     @app.get('/school-dashboard/pupil/{uid}')
     async def pupil(request:Request,uid:str,school:str=Query('',max_length=128)):
