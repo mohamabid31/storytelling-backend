@@ -46,10 +46,11 @@ def execute(job):
  if backup['project']!=PROJECT:raise RuntimeError('Wrong backup target')
  data=backup['users'];alg=algorithm(auth,backup['hashConfig']);records=imports(auth,data);original={x['uid'] for x in data};current={x['uid'] for x in rows(app,auth)}
  if current!=original|{state['probeUid']}:raise HTTPException(409,'Directory changed since backup; originals not removed')
- ref.update({'phase':'restoring','startedAt':time.time()});t=time.monotonic();deleted=auth.delete_users(sorted(current),app=app)
+ ref.update({'phase':'restoring','startedAt':time.time()});t=time.monotonic();deleted=None
  # Always attempt restoration, including if deletion only partially succeeds.
  result=None
  try:
+  deleted=auth.delete_users(sorted(current),app=app)
   result=auth.import_users(records,hash_alg=alg,app=app)
  finally:
   if result is None or result.failure_count:
@@ -58,7 +59,7 @@ def execute(job):
  restored=rows(app,auth)
  def canonical(r):return {k:v for k,v in r.items() if k!='lastSignInAt'}
  expected={r['uid']:canonical(r) for r in data};actual={r['uid']:canonical(r) for r in restored};matches=expected==actual
- out={'scope':'Complete managed synthetic staging Auth directory backup/delete/import/verify; no production, Firestore application data, provider or paid AI changes','originalAccounts':len(data),'deletedIncludingProbe':deleted.success_count,'deleteErrors':deleted.failure_count,'restoredAccounts':len(restored),'importSuccess':result.success_count,'importErrors':result.failure_count,'allUidsEmailsHashesSaltsClaimsFlagsCreationAndProvidersMatch':matches,'restoreSeconds':round(time.monotonic()-t,3),'backupVerified':True,'backupPrivateTokenAbsent':True,'passed':matches and deleted.failure_count==0 and result.failure_count==0}
+ out={'scope':'Complete managed synthetic staging Auth directory backup/delete/import/verify; no production, Firestore application data, provider or paid AI changes','originalAccounts':len(data),'deletedIncludingProbe':deleted.success_count if deleted else 0,'deleteErrors':deleted.failure_count if deleted else 1,'restoredAccounts':len(restored),'importSuccess':result.success_count,'importErrors':result.failure_count,'allUidsEmailsHashesSaltsClaimsFlagsCreationAndProvidersMatch':matches,'restoreSeconds':round(time.monotonic()-t,3),'backupVerified':True,'backupPrivateTokenAbsent':True,'passed':matches and deleted is not None and deleted.failure_count==0 and result.failure_count==0}
  ref.update({'phase':'complete' if out['passed'] else 'verification-failed','safeResult':out});return out
 def install(app):
  if os.getenv('YSW_ENV')!='staging' or os.getenv('FIREBASE_PROJECT_ID')!=PROJECT:raise RuntimeError('Staging required')
