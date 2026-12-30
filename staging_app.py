@@ -48,3 +48,6 @@ app=main.app
 
 
 
+
+from independent_manager import install as install_independent
+install_independent(app)
