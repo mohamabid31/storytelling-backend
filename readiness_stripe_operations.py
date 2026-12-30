@@ -146,4 +146,4 @@ def apply_renewal_fix(fb,session,name):
  config_ref(fb).collection('functions').document(name).set({'renewalFixBeforeSource':m['buildConfig']['source'],'operation':op['name'],'renewalFixHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}},merge=True)
  return {'name':name,'operation':op['name'],'done':op.get('done',False),'patchHashes':{k:v[1] for k,v in RENEWAL_FILES.items()}}
 
-RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '2acbf09fe41121a6b1af5ae390ef9a1c2b1e7d26a7de82665c433acca81103bd'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '7b2f474855fcc336701225d36b6aa3f52852b5c91862e5b3f705b00d7d012c19']}
+RENEWAL_FILES={'stripe.js': ['readiness_billing_stripe.js', '98ea0dbbf496a10927db2dc61337657a3e96e274a530c6c0875f4d240173bf51'], 'school-subscription-target.js': ['readiness_billing_school_target.js', '7b2f474855fcc336701225d36b6aa3f52852b5c91862e5b3f705b00d7d012c19'], 'funded-subscription.js': ['readiness_billing_funded.js', 'fe3209635befd3ef7019ad65197737a53da0684652f143825e2ea21c7a47e362']}
