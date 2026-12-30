@@ -80,7 +80,7 @@ class FirebaseIdentity:
         school_id=data.get('schoolId') or data.get('orgId') or ''
         if role in {'student','teacher','school_admin'}:
             if role!='school_admin':
-                membership=self.db.collection('students' if role=='student' else 'teachers').document(uid).get().to_dict() or {}
+                membership=self.db.collection('students' if role=='student' else 'teachers').document(uid).get(field_paths=['schoolId','orgId']).to_dict() or {}
                 assigned=membership.get('schoolId') or membership.get('orgId')
                 if not assigned or (school_id and assigned!=school_id):raise HTTPException(403,'School membership could not be verified.')
                 school_id=assigned
