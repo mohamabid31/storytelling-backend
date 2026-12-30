@@ -178,7 +178,7 @@ class FirestoreLedger:
                 if d.get('state')=='reserve_uncertain':
                     # No provider was dispatched before this marker. Claim the
                     # recovery atomically, then reuse the same quota receipt.
-                    tx.update(target,{'state':'started'})
+                    tx.update(target,{'state':'started','updatedAt':now()})
                     return True,{**d,'state':'started'}
                 return False,d
             data={'uid':p.uid,'schoolId':p.school_id,'fingerprint':fingerprint,'state':'started','createdAt':now(),'expiresAt':now()+timedelta(days=7),'profile':profile,'mode':mode,'genre':genre,'readSeconds':0,'readCounted':False}
