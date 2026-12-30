@@ -29,7 +29,7 @@ def run(owner):
  blob.reload(timeout=15)
  url='https://firebasestorage.googleapis.com/v0/b/'+bucket.name+'/o/'+quote(path,safe='')+'?alt=media&token='+token
  before=requests.get(url,timeout=15);generation=blob.generation;metageneration=blob.metageneration
- metadata=dict(blob.metadata or {});metadata.pop('firebaseStorageDownloadTokens',None);blob.metadata=metadata
+ metadata=dict(blob.metadata or {});metadata['firebaseStorageDownloadTokens']=None;blob.metadata=metadata
  blob.patch(if_generation_match=generation,if_metageneration_match=metageneration,timeout=15)
  after=requests.get(url,timeout=15);blob.reload(timeout=15);saved=blob.download_as_bytes(if_generation_match=generation,timeout=15)
  checks=[{'check':'legacy public token works before revocation','status':before.status_code,'passed':before.status_code==200 and before.content==data},{'check':'legacy token denied after privileged conditional revocation','status':after.status_code,'passed':after.status_code in {401,403,404}},{'check':'same object generation and bytes preserved','passed':blob.generation==generation and saved==data},{'check':'unrelated metadata preserved and token removed','passed':blob.metadata.get('readinessPurpose')=='v23-synthetic-token-drill' and not blob.metadata.get('firebaseStorageDownloadTokens')}]
