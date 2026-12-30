@@ -1,5 +1,6 @@
 """Disposable managed restore drill. Isolated staging only; no production routes."""
 import asyncio,time,uuid,json,hashlib,os
+from urllib.parse import quote
 from fastapi import HTTPException,Request
 PROJECT='ysw-january-staging'
 BUCKET=PROJECT+'.firebasestorage.app'
@@ -107,14 +108,23 @@ def advance(fb,job_id):
    job['indexOperations']=copied
    bucket=storage.bucket(app=fb);objects=list(bucket.list_blobs(prefix='recordings/',max_results=101))
    if len(objects)>100 or sum(int(x.size or 0) for x in objects)>100*1024*1024:raise RuntimeError('Recording drill bounded size exceeded')
+   bucket.reload(timeout=15)
+   uniform=bucket.iam_configuration.uniform_bucket_level_access_enabled
+   def private_copy(source,destination,generation,content_type,metadata):
+    params={'ifGenerationMatch':'0','ifSourceGenerationMatch':str(generation)}
+    if not uniform:params['destinationPredefinedAcl']='private'
+    return request_json(session,'post','https://storage.googleapis.com/storage/v1/b/'+BUCKET+'/o/'+quote(source,safe='')+'/copyTo/b/'+BUCKET+'/o/'+quote(destination,safe=''),params=params,json={'metadata':metadata,'contentType':content_type})
    recording_checks=[]
    for blob in objects:
     if not blob.name.startswith('recordings/') or not str(blob.content_type).startswith('audio/'):continue
     backup='readiness-managed-restore/'+job_id+'/recordings/'+blob.name
     restored_path='readiness-managed-restored/'+job_id+'/'+blob.name
-    copy=bucket.copy_blob(blob,bucket,backup,if_generation_match=0,timeout=30)
-    back=bucket.copy_blob(copy,bucket,restored_path,if_generation_match=0,timeout=30)
-    recording_checks.append({'passed':blob.crc32c==copy.crc32c==back.crc32c and blob.size==copy.size==back.size,'bytes':blob.size})
+    metadata={k:v for k,v in (blob.metadata or {}).items() if k.lower()!='firebasestoragedownloadtokens'}
+    copy=private_copy(blob.name,backup,blob.generation,blob.content_type,metadata)
+    back=private_copy(backup,restored_path,copy['generation'],blob.content_type,metadata)
+    exact=bool(blob.crc32c) and blob.crc32c==copy.get('crc32c')==back.get('crc32c') and blob.size==int(copy['size'])==int(back['size'])
+    tokens_absent='firebaseStorageDownloadTokens' not in copy.get('metadata',{}) and 'firebaseStorageDownloadTokens' not in back.get('metadata',{})
+    recording_checks.append({'passed':exact and tokens_absent,'bytes':blob.size,'backupPath':backup,'restoredPath':restored_path,'downloadTokensAbsent':tokens_absent})
    job['recordingChecks']=recording_checks;job['checks'].append({'name':'all_current_staging_recordings_backup_and_restore_exact','passed':bool(recording_checks) and all(x['passed'] for x in recording_checks)})
    job['phase']='verifying_indexes';ref.set(job);return job
   if job['phase']=='verifying_indexes':
