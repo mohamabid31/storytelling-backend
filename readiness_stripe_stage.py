@@ -57,3 +57,16 @@ def install(app):
  async def inspect(name:str,request:Request):
   from readiness_stripe_operations import run
   return await admin(request,lambda fb:run(fb,'inspect',name))
+
+ @app.post('/_assessment/stripe/configure')
+ async def configure(request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'configure'))
+ @app.post('/_assessment/stripe/functions/{name}/deploy')
+ async def deploy(name:str,request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'deploy',name))
+ @app.get('/_assessment/stripe/functions/{name}/poll')
+ async def poll(name:str,request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'poll',name))
