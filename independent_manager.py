@@ -40,6 +40,17 @@ def run(action):
    if not before:raise HTTPException(409,'No captured staging baseline')
    limits={k:before['serviceConfig'][k] for k in ['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency']}
    limits['availableCpu']=before['serviceConfig'].get('availableCpu','1')
+   from urllib.parse import quote
+   src=before['buildConfig']['source']['storageSource']
+   params={'alt':'media'}
+   if src.get('generation'):params['generation']=src['generation']
+   q=s.get('https://storage.googleapis.com/storage/v1/b/'+quote(src['bucket'],safe='')+'/o/'+quote(src['object'],safe=''),params=params,timeout=40);q.raise_for_status()
+   z=zipfile.ZipFile(io.BytesIO(q.content));original={i.filename:hashlib.sha256(z.read(i)).hexdigest() for i in z.infolist() if not i.is_dir() and not i.filename.startswith('.env') and 'node_modules' not in i.filename.split('/')}
+   if original!=saved['beforeHashes']:raise HTTPException(409,'Original source archive no longer matches baseline')
+   upload=checked(s.post(API+ROOT+'/functions:generateUploadUrl',json={'environment':'GEN_2'},timeout=30))
+   if urlparse(upload['uploadUrl']).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected upload host')
+   put=requests.put(upload['uploadUrl'],data=q.content,headers={'Content-Type':'application/zip'},timeout=40);put.raise_for_status()
+   before['buildConfig']['source']={'storageSource':upload['storageSource']}
    op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.availableCpu,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':before['buildConfig']['source']},'serviceConfig':limits},timeout=40));ref.set({'operation':op['name'],'restoring':True},merge=True);return {'operation':op['name']}
   if action not in {'deploy','update'}:raise HTTPException(422,'Unknown fixed action')
   if m.get('environment')!='GEN_2' or m['buildConfig'].get('entryPoint')!='whoAmIHttp' or m['buildConfig'].get('runtime')!='nodejs22':raise HTTPException(409,'Unexpected staging function')
