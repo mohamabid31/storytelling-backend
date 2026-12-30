@@ -77,3 +77,8 @@ def install(app):
   if not isinstance(body,dict) or set(body)-{'uid','case','action'} or len(str(body))>1000:raise HTTPException(422,'Fixed test scenario required')
   from readiness_stripe_scenarios import run
   return await admin(request,lambda fb:run(fb,body))
+
+ @app.post('/_assessment/stripe/functions/{name}/renewal-fix')
+ async def renewal_fix(name:str,request:Request):
+  from readiness_stripe_operations import run
+  return await admin(request,lambda fb:run(fb,'renewal-fix',name))
