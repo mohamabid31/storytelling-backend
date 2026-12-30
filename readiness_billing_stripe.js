@@ -385,10 +385,7 @@ async function writeOrgSubscription(orgId, sub) {
   }
 
   // Per-student cap (optional)
-  const perStudentCap =
-    Number(meta.per_student_cap || meta.perStudentCap || 0) ||
-    Number(meta.story_quota_month || 0) ||
-    defaultCapFromPackageKey(pkg.packageKey);
+  const perStudentCap = require('./school-subscription-target').schoolPerStudentCap(meta);
 
   const periodStartMs = sub.current_period_start ? sub.current_period_start * 1000 : null;
   let   periodEndMs   = computePeriodEndMs(sub, price);
