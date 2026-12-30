@@ -47,3 +47,6 @@ app=main.app
 
 from readiness_managed_restore import install as install_managed_restore
 install_managed_restore(app)
+
+from readiness_stripe_stage import install as install_stripe_assessment
+install_stripe_assessment(app)
