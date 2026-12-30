@@ -46,3 +46,6 @@ app=main.app
 # Temporary read-only access assessment, registered only after the strict stage guard.
 
 
+
+from readiness_load_probe import install as install_probe
+install_probe(app)
