@@ -70,3 +70,10 @@ def install(app):
  async def poll(name:str,request:Request):
   from readiness_stripe_operations import run
   return await admin(request,lambda fb:run(fb,'poll',name))
+
+ @app.post('/_assessment/stripe/scenario')
+ async def scenario(request:Request):
+  body=await request.json()
+  if not isinstance(body,dict) or set(body)-{'uid','case','action'} or len(str(body))>1000:raise HTTPException(422,'Fixed test scenario required')
+  from readiness_stripe_scenarios import run
+  return await admin(request,lambda fb:run(fb,body))
