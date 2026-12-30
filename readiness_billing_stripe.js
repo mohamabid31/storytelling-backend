@@ -1274,67 +1274,16 @@ exports.refreshSubscriptionDates = onCall(
     }
     if (!sub) throw new Error("FAILED_PRECONDITION: No active subscription");
 
-    // --- Compute period bounds (with safe fallback end)
-    const price = sub.items?.data?.[0]?.price || null;
-    const startMs = sub.current_period_start ? sub.current_period_start * 1000 : null;
-    let   endMs   = computePeriodEndMs(sub, price); // uses explicit end or infers via interval
-
-    // --- Write back to users/{uid} (merge; don’t clobber non-null end with null)
-    await userRef.set({
-      subscription: {
-        ...(u.subscription || {}),
-        id: sub.id,
-        status: sub.status,
-        billingInterval: price?.recurring?.interval || u.subscription?.billingInterval || null,
-        currentPeriodStart: startMs,
-        currentPeriodEnd: endMs,
-        stripe: {
-          ...(u.subscription?.stripe || {}),
-          customerId: (typeof sub.customer === "string" ? sub.customer : sub.customer?.id) || customerId || null,
-          subscriptionId: sub.id,
-          priceId: price?.id || null,
-          productId: typeof price?.product === "string" ? price.product : price?.product?.id || null,
-          priceLookupKey: price?.lookup_key || null,
-        },
-      },
-      planUpdatedAt: FieldValue.serverTimestamp(),
-    }, { merge: true });
-
-    // --- Mirror to org/school docs using safeMerge (no clobber with null)
-    if (orgId) {
-      const payload = {
-        package: {
-          ...(u.package || {}),
-          currentPeriodStart: startMs,
-          currentPeriodEnd: endMs,
-        },
-        subscription: {
-          id: sub.id,
-          status: sub.status,
-          displayName: u.subscription?.displayName || null,
-          billingInterval: price?.recurring?.interval || null,
-          currentPeriodStart: startMs,
-          currentPeriodEnd: endMs,
-          stripe: {
-            customerId: (typeof sub.customer === "string" ? sub.customer : sub.customer?.id) || customerId || null,
-            subscriptionId: sub.id,
-            priceId: price?.id || null,
-            productId: typeof price?.product === "string" ? price.product : price?.product?.id || null,
-            priceLookupKey: price?.lookup_key || null,
-          },
-        },
-        planUpdatedAt: FieldValue.serverTimestamp(),
-      };
-
-      await safeMerge(`schools/${orgId}`, payload);
-      await safeMerge(`orgs/${orgId}`, payload);
-    }
-
+    // Reuse the authoritative writers: refreshing cannot bypass paid-period checks
+    // or leave school and owner summaries on different billing periods.
+    if (orgId) await writeOrgSubscription(orgId, sub);
+    else await writeUserSubscription(uid, null, sub);
+    const persisted=(await db.doc((orgId ? 'schools/' : 'users/')+(orgId || uid)).get()).data() || {};
     return {
       ok: true,
       subscriptionId: sub.id,
-      currentPeriodStart: startMs,
-      currentPeriodEnd: endMs,
+      currentPeriodStart: persisted.subscription?.currentPeriodStart || null,
+      currentPeriodEnd: persisted.subscription?.currentPeriodEnd || null,
       status: sub.status,
     };
   }
