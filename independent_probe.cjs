@@ -35,7 +35,7 @@ module.exports=baseline=>onRequest({timeoutSeconds:540,memory:'512MiB',maxInstan
   async function one(token,i){
    const begin=performance.now(),key='independent-'+job+'-'+i,headers={'Idempotency-Key':key};const row={index:i,requestId:key,complete:false,busy:false,admissionRetries:0,narrationRetries:0,statuses:[]};
    try{
-    const payload={genre:'Adventure',length:'Short',ageGroup:'6-9 years old',storyDescription:'Synthetic independent classroom probe'};let r;
+    const payload={genre:'Adventure',length:'Short',ageGroup:'6-9 years old',storyDescription:'Synthetic independent classroom probe '+job+' pupil '+i};let r;
     do{
      r=await request(API+'/generate',token,payload,headers);
      if(!wait||r.status!==503||!r.headers['retry-after']||!/busy/i.test(r.json?.detail||'')||performance.now()-begin>=180000)break;
