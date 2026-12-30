@@ -47,3 +47,6 @@ app=main.app
 
 from recovery_audit import install as install_recovery_audit
 install_recovery_audit(app)
+
+from auth_restore_drill import install as install_auth_restore
+install_auth_restore(app)
