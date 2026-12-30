@@ -19,7 +19,7 @@ def run():
   if user.email and not user.email.endswith(('@example.invalid','@example.test','@example.com')):nonSynthetic+=1
   for p in user.provider_data:providers[p.provider_id]=providers.get(p.provider_id,0)+1
  hc=config.get('signIn',{}).get('hashConfig',{}) or config.get('hashConfig',{})
- return {'scope':'Read-only Auth directory census/configuration/IAM audit in staging; no accounts altered, no hashes or secrets returned','serviceAccount':app.credential.service_account_email,'project':project,'iamStatus':q.status_code,'grantedPermissions':granted,'configStatus':c.status_code,'hashConfigAvailable':bool(hc),'users':count,'usersWithExportedPasswordHash':hashed,'disabledUsers':disabled,'usersWithCustomClaims':claims,'providerCounts':providers,'nonSyntheticEmailCount':nonSynthetic,'passwordRecoveryPrerequisitesPresent':'firebaseauth.configs.getHashConfig' in granted and bool(hc) and hashed>0}
+ return {'scope':'Read-only Auth directory census/configuration/IAM audit in staging; no accounts altered, no hashes or secrets returned','serviceAccount':getattr(app.credential.get_credential(),'service_account_email','unknown'),'project':project,'iamStatus':q.status_code,'grantedPermissions':granted,'configStatus':c.status_code,'hashConfigAvailable':bool(hc),'users':count,'usersWithExportedPasswordHash':hashed,'disabledUsers':disabled,'usersWithCustomClaims':claims,'providerCounts':providers,'nonSyntheticEmailCount':nonSynthetic,'passwordRecoveryPrerequisitesPresent':'firebaseauth.configs.getHashConfig' in granted and bool(hc) and hashed>0}
 def install(app):
  if os.getenv('YSW_ENV')!='staging' or os.getenv('FIREBASE_PROJECT_ID')!='ysw-january-staging':raise RuntimeError('Staging required')
  @app.post('/_readiness/recovery-audit')
