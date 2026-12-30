@@ -40,7 +40,7 @@ def run(action):
    if not before:raise HTTPException(409,'No captured staging baseline')
    limits={k:before['serviceConfig'][k] for k in ['availableMemory','timeoutSeconds','maxInstanceRequestConcurrency']}
    op=checked(s.patch(API+NAME,params={'updateMask':'buildConfig.source,serviceConfig.availableMemory,serviceConfig.timeoutSeconds,serviceConfig.maxInstanceRequestConcurrency'},json={'name':NAME,'buildConfig':{'source':before['buildConfig']['source']},'serviceConfig':limits},timeout=40));ref.set({'operation':op['name'],'restoring':True},merge=True);return {'operation':op['name']}
-  if action!='deploy':raise HTTPException(422,'Unknown fixed action')
+  if action not in {'deploy','update'}:raise HTTPException(422,'Unknown fixed action')
   if m.get('environment')!='GEN_2' or m['buildConfig'].get('entryPoint')!='whoAmIHttp' or m['buildConfig'].get('runtime')!='nodejs22':raise HTTPException(409,'Unexpected staging function')
   u=checked(s.post(API+NAME+':generateDownloadUrl',json={},timeout=30))['downloadUrl']
   if urlparse(u).hostname!='storage.googleapis.com':raise HTTPException(502,'Unexpected source host')
@@ -52,11 +52,11 @@ def run(action):
    if 'node_modules' in i.filename.split('/') or any(p.startswith('.env') for p in i.filename.split('/')):continue
    files[i.filename]=z.read(i)
   entry=json.loads(files['package.json']).get('main','index.js')
-  if entry not in files or 'independent_probe.cjs' in files:raise HTTPException(409,'Unexpected baseline source')
+  if entry not in files or (action=='deploy' and 'independent_probe.cjs' in files) or (action=='update' and 'independent_probe.cjs' not in files):raise HTTPException(409,'Unexpected probe source')
   hashes={k:hashlib.sha256(v).hexdigest() for k,v in files.items()}
-  ref.set({'before':m,'beforeHashes':hashes,'deployed':False})
+  if action=='deploy':ref.set({'before':m,'beforeHashes':hashes,'deployed':False})
   files['independent_probe.cjs']=Path(__file__).with_name('independent_probe.cjs').read_bytes()
-  files[entry]+=b"\nmodule.exports.whoAmIHttp = require('./independent_probe.cjs')(module.exports.whoAmIHttp);\n"
+  if action=='deploy':files[entry]+=b"\nmodule.exports.whoAmIHttp = require('./independent_probe.cjs')(module.exports.whoAmIHttp);\n"
   out=io.BytesIO()
   with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
    for k,v in sorted(files.items()):z.writestr(k,v)
@@ -69,7 +69,7 @@ def install(app):
  lock=asyncio.Lock()
  @app.post('/_readiness/independent/{action}')
  async def manage(action:str,request:Request):
-  if action not in {'inspect','deploy','poll','restore','verify'}:raise HTTPException(404,'Not found')
+  if action not in {'inspect','deploy','update','poll','restore','verify'}:raise HTTPException(404,'Not found')
   p,_=await security.principal(request)
   if p.role!='admin':raise HTTPException(403,'Assessment administrator required')
   if lock.locked():raise HTTPException(409,'Assessment operation in progress')
