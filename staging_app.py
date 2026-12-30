@@ -47,5 +47,3 @@ app=main.app
 
 
 
-from readiness_load_probe import install as install_probe
-install_probe(app)
