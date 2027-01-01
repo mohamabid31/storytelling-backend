@@ -40,3 +40,19 @@ for count in (1,3,5,7,8,10):
 try:parse_comprehension(json.dumps({"questions":[]}),5);raise AssertionError("empty accepted")
 except StoryBundleError as exc:assert str(exc)=="comprehension_incomplete"
 print("Deferred story: no generated question dependency; on-demand requested counts 1/3/5/7/8/10 validated")
+
+# Reserve candidates and a targeted repair must preserve story and prior items.
+from read_bundle import repair_vocabulary
+reserve=copy.deepcopy(base)
+reserve["targetVocabulary"][0]["word"]="not-in-story"
+reserve["targetVocabulary"].append({"word":"child","tier":"tier2","definition":"A young person","synonyms":["youngster"]})
+s,v,q,i=parse_read_bundle(json.dumps(reserve),cfg,question_count=0)
+assert s==story and len(v)==5 and not i
+damaged=copy.deepcopy(deferred);damaged["targetVocabulary"].pop()
+s,v,q,i=parse_read_bundle(json.dumps(damaged),cfg,question_count=0)
+assert len(v)==4
+fixed=repair_vocabulary(s,v,json.dumps({"targetVocabulary":[base["targetVocabulary"][-1]]}),cfg)
+assert len(fixed)==5 and fixed[:4]==v
+try:repair_vocabulary(s,v,json.dumps({"targetVocabulary":[{"word":"unknown","tier":"tier2","definition":"Not known","synonyms":["unclear"]}]}),cfg);raise AssertionError("invalid repair accepted")
+except StoryBundleError as exc:assert str(exc)=="vocabulary_repair_incomplete"
+print("Reserve candidates / exact targeted repair / invalid repair fail closed: PASS")
