@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime,timezone,timedelta
 import httpx
 from fastapi import HTTPException,Request
+from staging_dispatch import allowance_dispatch
 from fastapi.responses import JSONResponse,Response
 from pydantic import BaseModel,Field
 
@@ -154,7 +155,8 @@ class ExistingAllowances:
     def __init__(self,project=None):
         self.project=project or os.getenv('FIREBASE_PROJECT_ID',PROJECT)
         self._client=None
-        self.slots=asyncio.Semaphore(stage_int("YSW_ALLOWANCE_CONCURRENCY",24,8,24) if STAGE_QUEUE else 8)
+        self.slots=asyncio.Semaphore(8)
+        self.dispatch=allowance_dispatch(stage_int("YSW_ALLOWANCE_CONCURRENCY",20,8,24),3) if STAGE_QUEUE else None
         self.base=os.getenv('YSW_ALLOWANCE_BASE_URL',f'https://us-central1-{self.project}.cloudfunctions.net').rstrip('/')
         if not self.base.startswith('https://us-central1-') and not (self.project.startswith('demo-') and os.getenv('YSW_TEST_MODE')=='1' and self.base.startswith('http://127.0.0.1:')):raise RuntimeError('Custom allowance URLs are restricted to explicit demo tests')
     async def close(self):
@@ -163,7 +165,10 @@ class ExistingAllowances:
     async def finish(self,principal,token,request_id,action):return await self._call(principal,token,request_id,action)
     async def _call(self,principal,token,request_id,action):
         started=time.monotonic()
-        try:await asyncio.wait_for(self.slots.acquire(),30)
+        key=(principal.school_id if principal.role=='student' else principal.uid,action)
+        try:
+            if self.dispatch is not None:await self.dispatch.acquire(key,30)
+            else:await asyncio.wait_for(self.slots.acquire(),30)
         except asyncio.TimeoutError:
             stage_timing('allowance_slot',started,'timeout')
             raise HTTPException(503,'Allowance checks are busy. Please try again shortly.',headers={'Retry-After':'5'})
@@ -173,7 +178,9 @@ class ExistingAllowances:
             result=await self._call_impl(principal,token,request_id,action)
             outcome='ok';return result
         finally:
-            self.slots.release();stage_timing('allowance_'+action,work_started,outcome)
+            if self.dispatch is not None:self.dispatch.release(key)
+            else:self.slots.release()
+            stage_timing('allowance_'+action,work_started,outcome)
     async def _call_impl(self,principal,token,request_id,action):
         if os.getenv('YSW_ALLOWANCE_CONTRACT')!='reviewed-v1':raise HTTPException(503,'The allowance integration is awaiting verification.')
         if principal.role in {'teacher','school_admin','admin'}:return {'ok':True,'units':0}
@@ -186,7 +193,7 @@ class ExistingAllowances:
         # actions. Retry only their transport/5xx failures, never AI generation.
         for attempt in range(2):
             try:
-                if self._client is None:self._client=httpx.AsyncClient(timeout=httpx.Timeout(20,connect=3),trust_env=False,limits=httpx.Limits(max_connections=32,max_keepalive_connections=16))
+                if self._client is None:self._client=httpx.AsyncClient(timeout=httpx.Timeout(20,connect=3),trust_env=False,limits=httpx.Limits(max_connections=32,max_keepalive_connections=24 if STAGE_QUEUE else 16,keepalive_expiry=30 if STAGE_QUEUE else 5))
                 response=await self._client.post(f'{self.base}/{name}',headers={'Authorization':f'Bearer {token}','X-YSW-Backend-Key':service_token},json=payload)
                 data=response.json();data=data.get('result',data)
                 if response.status_code<500 or attempt==1:break
@@ -273,8 +280,9 @@ class FirestoreLedger:
         stats_ref=self.db.collection('students' if p.role=='student' else 'users').document(p.uid)
         @firestore.transactional
         def finish(tx):
-            receipt=target.get(transaction=tx).to_dict()
+            receipt=(target.get(transaction=tx,field_paths=['state','mode','genre','profile']) if STAGE_QUEUE else target.get(transaction=tx)).to_dict()
             if receipt.get('state')=='ready':return
+            if STAGE_QUEUE and receipt.get('state')!='result_ready':raise HTTPException(409,'Story result needs recovery.')
             # Students never use the family-profile branch; avoid reading the
             # unrelated user document as part of their stats transaction.
             account={} if STAGE_QUEUE and p.role=='student' else (user_ref.get(transaction=tx).to_dict() or {})
@@ -303,7 +311,7 @@ class FirestoreLedger:
                 child['recentActivity']=[*child.get('recentActivity',[])[-179:],now().isoformat()]
                 updates['familyProfiles']=profiles
             tx.set(stats_ref,updates,merge=True)
-            tx.update(target,{'state':'ready','result':result,'completedAt':now()})
+            tx.update(target,{'state':'ready','completedAt':now()} if STAGE_QUEUE else {'state':'ready','result':result,'completedAt':now()})
         return finish(self.db.transaction(max_attempts=20))
     @serial_stats
     def complete_reading(self,p,key,seconds):
