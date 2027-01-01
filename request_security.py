@@ -361,12 +361,12 @@ class RequestSecurity:
         self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={}
         self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={}
         # Match outer and inner generation limits on staging to avoid a second long slot wait.
-        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',56,8,64) if STAGE_QUEUE else 16
+        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',64,8,64) if STAGE_QUEUE else 16
         self.generation_active_limit=self.generation_limit if STAGE_QUEUE else 32
         self.generation_slots=asyncio.Semaphore(self.generation_limit)
         self.admission=GenerationAdmission(self.generation_active_limit,
             stage_int('YSW_GENERATION_WAITERS',256,32,256),
-            stage_int('YSW_ADMISSION_WAIT_SECONDS',75,1,90)) if STAGE_QUEUE else None
+            stage_int('YSW_ADMISSION_WAIT_SECONDS',85,1,90)) if STAGE_QUEUE else None
 
     @property
     def identity(self):

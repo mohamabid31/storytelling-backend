@@ -10,7 +10,13 @@ from provider_pool import ProviderPool, providers
 
 class StoryRequest(BaseModel):
     genre:str='adventure'
-fake_main=types.ModuleType('main');fake_main.StoryRequest=StoryRequest
+class QuestionRequest(BaseModel):
+    story:str
+    questionMode:str='multiple_choice'
+    numQuestions:int=3
+    ageGroup:str='6-9 years old'
+    readingLevel:str='auto'
+fake_main=types.ModuleType('main');fake_main.StoryRequest=StoryRequest;fake_main.QuestionRequest=QuestionRequest
 sys.modules['main']=fake_main
 
 class Ledger:
@@ -26,6 +32,11 @@ class Ledger:
         with self.lock:self.data[(p.uid,key)].update(kw)
     def finish_generation(self,p,key,payload):
         self.update(p,key,state='ready',result=payload)
+    def context(self,p,key):
+        with self.lock:
+            row=self.data.get((p.uid,key))
+            if not row or row.get('state')!='ready':raise HTTPException(403,'Open your own story')
+            return row.copy()
     def unlock(self,p,key):pass
 class Quota:
     def __init__(self):
@@ -36,7 +47,7 @@ class Quota:
 
 async def main():
     sec=RequestSecurity()
-    assert sec.generation_limit==56 and sec.generation_active_limit==56
+    assert sec.generation_limit==64 and sec.generation_active_limit==64
     assert providers.executor._max_workers==48
     sec._ledger=Ledger();sec.quota=Quota()
     pool=ProviderPool(workers=48,queue_timeout=2,work_timeout=3)
@@ -57,7 +68,10 @@ async def main():
     @app.post('/generate')
     async def generate():
         await pool.call(fake_work,'story',_stage='story')
-        return {'story':'Synthetic story','vocabulary':[{'word':'sample'}]}
+        return {'story':'Synthetic story','vocabulary':[{'word':'sample'}],'readingSettings':{'ageGroup':'6-9 years old','readingLevel':'auto'},'_stagingPreparedQuestions':{'mode':'multiple_choice','comprehensionQuestions':['One','Two','Three'],'correctAnswers':['A','B','C']}}
+    @app.post('/generate_questions')
+    async def question_fallback():
+        return {'legacy':True}
     @app.post('/moderate')
     async def moderate():return {'flagged':False}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://isolated-test',timeout=10) as client:
@@ -74,6 +88,16 @@ async def main():
         results=await asyncio.gather(*tasks)
         assert all(r.status_code==200 for r in results),collections.Counter(r.status_code for r in results)
         assert len({r.json()['generationId'] for r in results})==250
+        assert all('_stagingPreparedQuestions' not in r.json() for r in results)
+        owner_headers={**headers(0),'X-Story-Generation':results[0].json()['generationId']}
+        cached=await client.post('/generate_questions',json={'story':'Synthetic story'},headers=owner_headers)
+        assert cached.status_code==200 and len(cached.json()['comprehensionQuestions'])==3
+        custom=await client.post('/generate_questions',json={'story':'Synthetic story','numQuestions':4},headers=owner_headers)
+        assert custom.status_code==200 and custom.json()=={'legacy':True}
+        other_owner={**headers(1),'X-Story-Generation':results[0].json()['generationId']}
+        forbidden=await client.post('/generate_questions',json={'story':'Synthetic story'},headers=other_owner)
+        assert forbidden.status_code==403
+        print('Prepared questions: owner-only, hidden from generation, exact matching request; custom mode retains legacy route')
         assert sum(sec.quota.reserves.values())==sum(sec.quota.commits.values())==250
         assert len(sec.quota.reserves)==len(sec.quota.commits)==250 and not sec.quota.releases
         assert all(v==1 for v in sec.quota.reserves.values()) and all(v==1 for v in sec.quota.commits.values())
