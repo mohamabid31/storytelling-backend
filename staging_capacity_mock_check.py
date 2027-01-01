@@ -48,7 +48,7 @@ class Quota:
 async def main():
     sec=RequestSecurity()
     assert sec.generation_limit==96 and sec.generation_active_limit==96
-    assert providers.executor._max_workers==64
+    assert providers.executor._max_workers==56
     sec._ledger=Ledger();sec.quota=Quota()
     pool=ProviderPool(workers=64,queue_timeout=3,work_timeout=3,comprehension_limit=16)
     counts=collections.Counter(); peak=[0,0]; running=0; workers_lock=threading.Lock()
