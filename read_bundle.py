@@ -127,3 +127,16 @@ def parse_comprehension(raw, count):
     if result is None:
         raise StoryBundleError("comprehension_incomplete")
     return result
+
+
+def repair_vocabulary(story, existing, raw, cfg):
+    """Fill a missing educational field using only validated actual-story words."""
+    data=_json_object(raw)
+    extra=data.get("targetVocabulary")
+    if not isinstance(extra,list):raise StoryBundleError("vocabulary_repair_incomplete")
+    # Reuse exactly the same validator; existing metadata is correctly rechecked.
+    merged=json.dumps({"story":story,"targetVocabulary":[*existing,*extra]},ensure_ascii=False)
+    recovered,vocab,_,issues=parse_read_bundle(merged,cfg,question_count=0)
+    if recovered!=story or len(vocab)!=cfg["count"] or "vocabulary_incomplete" in issues:
+        raise StoryBundleError("vocabulary_repair_incomplete")
+    return vocab
