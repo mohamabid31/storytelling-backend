@@ -24,7 +24,7 @@ from models import User, Base
 from starlette.concurrency import run_in_threadpool
 from reading_levels import ReadingLevel, language_guidance, story_length_guidance, vocabulary_band
 from story_speech import StorySpeech
-from provider_pool import providers, narration_providers, chat_create_sync
+from provider_pool import providers, narration_providers, chat_create_sync, STAGE_QUEUE
 from story_images import find_illustration, image_file
 
 # -------------------------------------------------------------------
@@ -347,6 +347,37 @@ async def moderate_text(request: ModerateRequest):
         raise HTTPException(status_code=500, detail="Error running moderation.")
 
 
+def parse_read_bundle(raw, cfg):
+    """Validate the bundled provider result before any allowance commit."""
+    data = json.loads(raw)
+    story = data["story"].replace("\r\n", "\n").strip()
+    if not re.match(r"^Title: [^\n]+\n", story) or not extract_story_body(story):
+        raise ValueError("invalid story format")
+    vocab = data["targetVocabulary"]
+    if not isinstance(vocab, list) or len(vocab) != cfg["count"]:
+        raise ValueError("invalid vocabulary count")
+    body = extract_story_body(story).casefold()
+    seen = set()
+    for item in vocab:
+        word = item["word"].strip()
+        if (not word or word.casefold() in seen or not re.search(r"(?<!\w)" + re.escape(word.casefold()) + r"(?!\w)", body)
+            or item["tier"] not in ("tier2", "tier3") or not item["definition"].strip()
+            or not isinstance(item["synonyms"], list) or not all(isinstance(x,str) and x.strip() for x in item["synonyms"])
+            or not item["exampleFromStory"].strip() or word.casefold() not in item["exampleFromStory"].casefold()):
+            raise ValueError("invalid vocabulary item")
+        seen.add(word.casefold())
+    questions,answers=[],[]
+    for q in data["questions"]:
+        choices=q["choices"];answer=q["correctAnswer"]
+        if not isinstance(choices,list) or len(choices)!=3 or len(set(x.strip().casefold() for x in choices))!=3 or not all(x.strip() for x in choices) or answer not in ("A","B","C") or not q["question"].strip():
+            raise ValueError("invalid comprehension question")
+        questions.append("Question: "+q["question"]+"\n"+"\n".join(f"{letter}) {choice}" for letter,choice in zip("ABC",choices)))
+        answers.append(answer)
+    if len(questions)!=3 or len(set(questions))!=3:
+        raise ValueError("invalid comprehension count")
+    return story,vocab,{"mode":"multiple_choice","comprehensionQuestions":questions,"correctAnswers":answers}
+
+
 # -------------------------------------------------------------------
 # Story generation (with safety + improved formatting)
 # -------------------------------------------------------------------
@@ -448,12 +479,27 @@ async def generate_story(request: StoryRequest):
 
         # 🔍 Log prompt for debugging (truncated)
 
-        response = await providers.call(chat_create_sync,
-            _stage="story", model="gpt-4.1",
-            messages=[{"role": "user", "content": prompt}],
-        )
-
-        story_raw = response["choices"][0]["message"]["content"].strip()
+        bundled = STAGE_QUEUE and request.generationMode == "read"
+        prepared_questions = None
+        if bundled:
+            cfg = VOCAB_CONFIG.get(vocabulary_band(request.ageGroup, request.readingLevel), {"count":6,"tier2":4,"tier3":2,"max_word_len":14})
+            tiers = QUESTION_TIERING.get(request.ageGroup, ["literal","inferential"])
+            prompt += f"""
+Return a single strict JSON object (no markdown). The story string follows the title, paragraph and word-count format above.
+Write the story first, then choose exactly {cfg['count']} distinct age-appropriate target words appearing verbatim in its body.
+Aim for {cfg['tier2']} tier2 and {cfg['tier3']} tier3 words, preferably at most {cfg['max_word_len']} letters.
+Each exampleFromStory must quote the story and contain the exact word. Give a short friendly definition and synonyms.
+Create exactly three distinct multiple-choice comprehension questions based only on the story, with three distinct plausible choices and exactly one correct answer letter A, B or C. Use these tiers: {', '.join(tiers)}.
+All material must obey the child-safety and language guidance above. {language_guidance(request.ageGroup, request.readingLevel)}
+JSON shape: {{"story":"Title: ...\\n\\n...","targetVocabulary":[{{"word":"...","tier":"tier2","definition":"...","exampleFromStory":"...","synonyms":["..."]}}],"questions":[{{"question":"...","choices":["...","...","..."],"correctAnswer":"A"}}]}}
+"""
+            response = await providers.call(chat_create_sync, _stage="read_bundle", model="gpt-4.1",
+                messages=[{"role":"user","content":prompt}], max_tokens=5000)
+            story_raw,vocabulary,prepared_questions = parse_read_bundle(response["choices"][0]["message"]["content"],cfg)
+        else:
+            response = await providers.call(chat_create_sync, _stage="story", model="gpt-4.1",
+                messages=[{"role":"user","content":prompt}])
+            story_raw = response["choices"][0]["message"]["content"].strip()
 
         # --- Post-processing / formatting cleanup ---
         story = story_raw.replace("\r\n", "\n").strip()
@@ -477,9 +523,12 @@ async def generate_story(request: StoryRequest):
             story = "\n".join(lines)
 
         # ✅ NEW (non-breaking): vocabulary word bank for a collapsible panel on frontend
-        vocabulary = await providers.call(generate_vocabulary_wordbank, story, request.ageGroup, request.readingLevel, _stage="vocabulary")
-
-        return {"story": story, "title": title, "vocabulary": vocabulary, "readingSettings": {"ageGroup": request.ageGroup, "readingLevel": request.readingLevel}}
+        if not bundled:
+            vocabulary = await providers.call(generate_vocabulary_wordbank, story, request.ageGroup, request.readingLevel, _stage="vocabulary")
+        result = {"story": story, "title": title, "vocabulary": vocabulary, "readingSettings": {"ageGroup": request.ageGroup, "readingLevel": request.readingLevel}}
+        if bundled:
+            result["_stagingPreparedQuestions"] = prepared_questions
+        return result
 
 
     except HTTPException:

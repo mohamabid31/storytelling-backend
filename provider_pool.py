@@ -53,8 +53,8 @@ class ProviderPool:
         finally:
             timing(label,'provider_work',work_started,outcome,self.waiters)
 
-provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','16' if STAGE_QUEUE else '8'))
-if STAGE_QUEUE and not 8<=provider_workers<=16:raise RuntimeError('Staging provider worker limit must be between 8 and 16')
+provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','48' if STAGE_QUEUE else '8'))
+if STAGE_QUEUE and not 8<=provider_workers<=48:raise RuntimeError('Staging provider worker limit must be between 8 and 48')
 providers=ProviderPool(workers=provider_workers,queue_timeout=30 if STAGE_QUEUE else 15)
 
 def chat_create_sync(**kwargs):

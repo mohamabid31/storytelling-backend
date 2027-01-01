@@ -73,6 +73,9 @@ class GenerationAdmission:
 def now():return datetime.now(timezone.utc)
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
 
+def public_story(payload):
+    return {k:v for k,v in payload.items() if k!="_stagingPreparedQuestions"} if STAGE_QUEUE else payload
+
 def clean_story(value):
     return re.sub(r'\n\s*(?:Word count|Total words)\s*[:=]?\s*[\d,]+(?:\s*words?)?\s*$','',str(value),flags=re.I).strip()
 
@@ -145,7 +148,7 @@ class ExistingAllowances:
     def __init__(self,project=None):
         self.project=project or os.getenv('FIREBASE_PROJECT_ID',PROJECT)
         self._client=None
-        self.slots=asyncio.Semaphore(8)
+        self.slots=asyncio.Semaphore(stage_int("YSW_ALLOWANCE_CONCURRENCY",16,8,24) if STAGE_QUEUE else 8)
         self.base=os.getenv('YSW_ALLOWANCE_BASE_URL',f'https://us-central1-{self.project}.cloudfunctions.net').rstrip('/')
         if not self.base.startswith('https://us-central1-') and not (self.project.startswith('demo-') and os.getenv('YSW_TEST_MODE')=='1' and self.base.startswith('http://127.0.0.1:')):raise RuntimeError('Custom allowance URLs are restricted to explicit demo tests')
     async def close(self):
@@ -358,12 +361,12 @@ class RequestSecurity:
         self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={}
         self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={}
         # Match outer and inner generation limits on staging to avoid a second long slot wait.
-        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',24,8,32) if STAGE_QUEUE else 16
+        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',56,8,64) if STAGE_QUEUE else 16
         self.generation_active_limit=self.generation_limit if STAGE_QUEUE else 32
         self.generation_slots=asyncio.Semaphore(self.generation_limit)
         self.admission=GenerationAdmission(self.generation_active_limit,
             stage_int('YSW_GENERATION_WAITERS',256,32,256),
-            stage_int('YSW_ADMISSION_WAIT_SECONDS',12,1,15)) if STAGE_QUEUE else None
+            stage_int('YSW_ADMISSION_WAIT_SECONDS',75,1,90)) if STAGE_QUEUE else None
 
     @property
     def identity(self):
@@ -402,7 +405,7 @@ class RequestSecurity:
                 admitted_outer=True
             except HTTPException as exc:
                 return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
-        if self.active>=64 or (is_generation and self.generation_active>=self.generation_active_limit):
+        if self.active>=(128 if STAGE_QUEUE else 64) or (is_generation and self.generation_active>=self.generation_active_limit):
             if admitted_outer:self.admission.release()
             stage_timing('admission',time.monotonic(),'active_limit',active=self.active,generation_active=self.generation_active)
             headers={'Retry-After':'5'}
@@ -436,6 +439,19 @@ class RequestSecurity:
                     original=clean_story(context.get('result',{}).get('story',''))
                     if not given or given not in original:raise HTTPException(403,'This activity must use your generated story.')
                     if request.url.path=='/tts' and given not in [original,*[original[i:i+3000].strip() for i in range(0,len(original),3000)]]:raise HTTPException(403,'Narration must use a complete story or its normal audio sections.')
+                if STAGE_QUEUE and request.url.path=='/generate_questions':
+                    from main import QuestionRequest
+                    from pydantic import ValidationError
+                    try: q=QuestionRequest.model_validate(data)
+                    except ValidationError: raise HTTPException(422,'Check your comprehension request.')
+                    result=context.get('result',{})
+                    settings=result.get('readingSettings',{})
+                    prepared=result.get('_stagingPreparedQuestions')
+                    if (prepared and given==original and (q.questionMode or 'multiple_choice').strip().lower()=='multiple_choice'
+                        and (q.numQuestions or 3)==3 and (q.ageGroup or '6-9 years old')==settings.get('ageGroup')
+                        and q.readingLevel==settings.get('readingLevel')):
+                        stage_timing('prepared_comprehension',time.monotonic())
+                        return JSONResponse(prepared,headers={'Cache-Control':'no-store'})
                 if request.url.path=='/tts_phonics' and not re.fullmatch(r"[A-Za-z][A-Za-z’'-]{0,49}",str(data.get('word',''))):raise HTTPException(422,'Please choose one practice word.')
                 if request.url.path=='/mark_constructed_answer' and len(json.dumps(data.get('answerGuidance',{})))>16000:raise HTTPException(422,'Answer guidance is too long.')
             response=await call_next(request)
@@ -468,7 +484,7 @@ class RequestSecurity:
         if flight_key in self.flights:
             old_fingerprint,pending=self.flights[flight_key]
             if fingerprint!=old_fingerprint:raise HTTPException(409,'This request ID was already used for different choices.')
-            status,payload=await asyncio.shield(pending);return JSONResponse(payload,status)
+            status,payload=await asyncio.shield(pending);return JSONResponse(public_story(payload),status)
         pending=asyncio.get_running_loop().create_future();self.flights[flight_key]=(fingerprint,pending)
         status,payload=503,{'detail':'The story request could not be completed.'}
         owner=False;quota_confirmed=False;admitted=False;result_stored=False;phase='claim'
@@ -489,13 +505,13 @@ class RequestSecurity:
                 if receipt.get('state')=='result_ready':
                     await self.quota.finish(p,token,key,'commit')
                     await asyncio.to_thread(self.ledger.finish_generation,p,key,receipt['result'])
-                    status,payload=200,receipt['result'];return JSONResponse(payload,status)
+                    status,payload=200,receipt['result'];return JSONResponse(public_story(payload),status)
                 if receipt.get('state')=='release_pending':
                     await self.quota.finish(p,token,key,'release')
                     status=int(receipt.get('generationErrorStatus',500));payload={'detail':'The story could not be generated. Please try again later.','newRequestAllowed':True}
                     await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
                     return JSONResponse(payload,status)
-                if receipt.get('state')=='ready':status,payload=200,receipt['result'];return JSONResponse(payload,status)
+                if receipt.get('state')=='ready':status,payload=200,receipt['result'];return JSONResponse(public_story(payload),status)
                 if receipt.get('state')=='failed':status,payload=receipt.get('errorStatus',503),{'detail':receipt.get('error','This request could not be completed.'),'newRequestAllowed':bool(receipt.get('newRequestAllowed',False))};return JSONResponse(payload,status)
                 raise HTTPException(409,'This story request is already in progress or needs support. Do not submit a second request.',headers={'Retry-After':'5'})
             await asyncio.to_thread(self.ledger.update,p,key,state='debit_started')
@@ -523,7 +539,7 @@ class RequestSecurity:
             quota_confirmed=True
             await asyncio.to_thread(self.ledger.finish_generation,p,key,payload)
             status=200;stage_timing('generation_complete',journey_started)
-            return JSONResponse(payload,status,headers={'Cache-Control':'no-store'})
+            return JSONResponse(public_story(payload),status,headers={'Cache-Control':'no-store'})
         except asyncio.CancelledError:
             if owner and not result_stored:
                 recovery='reserve_uncertain' if phase=='reserve' else 'release_pending' if phase in {'provider','release'} else 'started'

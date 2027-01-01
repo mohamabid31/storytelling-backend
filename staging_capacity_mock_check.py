@@ -36,10 +36,10 @@ class Quota:
 
 async def main():
     sec=RequestSecurity()
-    assert sec.generation_limit==24 and sec.generation_active_limit==24
-    assert providers.executor._max_workers==16
+    assert sec.generation_limit==56 and sec.generation_active_limit==56
+    assert providers.executor._max_workers==48
     sec._ledger=Ledger();sec.quota=Quota()
-    pool=ProviderPool(workers=16,queue_timeout=2,work_timeout=3)
+    pool=ProviderPool(workers=48,queue_timeout=2,work_timeout=3)
     counts=collections.Counter(); peak=[0,0]; running=0; workers_lock=threading.Lock()
     def fake_work(label):
         nonlocal running
@@ -57,7 +57,6 @@ async def main():
     @app.post('/generate')
     async def generate():
         await pool.call(fake_work,'story',_stage='story')
-        await pool.call(fake_work,'vocab',_stage='vocabulary')
         return {'story':'Synthetic story','vocabulary':[{'word':'sample'}]}
     @app.post('/moderate')
     async def moderate():return {'flagged':False}
@@ -79,16 +78,16 @@ async def main():
         assert len(sec.quota.reserves)==len(sec.quota.commits)==250 and not sec.quota.releases
         assert all(v==1 for v in sec.quota.reserves.values()) and all(v==1 for v in sec.quota.commits.values())
         assert len(sec.ledger.claims)==250 and all(v==1 for v in sec.ledger.claims.values())
-        assert counts=={'story':250,'vocab':250}
+        assert counts=={'story':250}
         assert sec.active==sec.generation_active==sec.admission.waiters==0
-        print('250 mock admissions: 250/250 success, 250 exact reserves/commits, 500 fake provider calls, seconds',round(time.monotonic()-started,3),'peak active/workers',peak)
+        print('250 mock admissions: 250/250 success, 250 exact reserves/commits, 250 fake provider calls, seconds',round(time.monotonic()-started,3),'peak active/workers',peak)
         # Concurrent duplicate and completed replay: same stable ID and one charge.
         duplicates=await asyncio.gather(*(one(999) for _ in range(8)))
         assert all(r.status_code==200 for r in duplicates)
         assert sec.quota.reserves[('pupil-999','fictional-capacity-999')]==1
         assert sec.quota.commits[('pupil-999','fictional-capacity-999')]==1
         assert (await one(999)).status_code==200
-        assert counts=={'story':251,'vocab':251}
+        assert counts=={'story':251}
         print('duplicate/replay: one provider journey, one debit')
         old=sec.admission
         sec.admission=GenerationAdmission(1,1,.02)
