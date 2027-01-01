@@ -16,9 +16,12 @@ def timing(label, stage, started, outcome='ok', waiters=0):
                  stage,label,outcome,round((time.monotonic()-started)*1000),waiters)
 
 class ProviderPool:
-    def __init__(self, workers=8, waiters=512, queue_timeout=15, work_timeout=50):
+    def __init__(self, workers=8, waiters=512, queue_timeout=15, work_timeout=50, comprehension_limit=None):
         self.executor=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='ysw-provider')
         self.slots=asyncio.Semaphore(workers)
+        # Reserve provider capacity for first story responses; comprehension
+        # still has a guaranteed opportunity through the shared FIFO pool.
+        self.comprehension_slots=asyncio.Semaphore(comprehension_limit) if comprehension_limit else None
         self.waiters=0;self.max_waiters=waiters
         self.queue_timeout=queue_timeout;self.work_timeout=work_timeout
     async def call(self,fn,*args,_stage=None,**kwargs):
@@ -28,20 +31,35 @@ class ProviderPool:
             timing(label,'provider_slot',started,'queue_full',self.waiters)
             raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
         self.waiters+=1
+        auxiliary=False; acquired=False
         try:
-            try: await asyncio.wait_for(self.slots.acquire(),self.queue_timeout)
+            async def acquire():
+                nonlocal auxiliary,acquired
+                if label=='comprehension' and self.comprehension_slots is not None:
+                    await self.comprehension_slots.acquire();auxiliary=True
+                await self.slots.acquire();acquired=True
+            try: await asyncio.wait_for(acquire(),self.queue_timeout)
             except asyncio.TimeoutError:
                 timing(label,'provider_slot',started,'queue_timeout',self.waiters)
                 raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
+        except BaseException:
+            if acquired:self.slots.release()
+            if auxiliary:self.comprehension_slots.release()
+            raise
         finally:self.waiters-=1
         timing(label,'provider_slot',started,waiters=self.waiters)
         loop=asyncio.get_running_loop()
         work_started=time.monotonic()
         try: future=self.executor.submit(functools.partial(fn,*args,**kwargs))
         except BaseException:
-            self.slots.release();raise
+            self.slots.release()
+            if auxiliary:self.comprehension_slots.release()
+            raise
         # A cancelled/timed-out HTTP request must not free a still-running provider slot.
-        future.add_done_callback(lambda _:loop.call_soon_threadsafe(self.slots.release) if not loop.is_closed() else None)
+        def release_permits():
+            self.slots.release()
+            if auxiliary:self.comprehension_slots.release()
+        future.add_done_callback(lambda _:loop.call_soon_threadsafe(release_permits) if not loop.is_closed() else None)
         wrapped=asyncio.wrap_future(future)
         wrapped.add_done_callback(lambda f:None if f.cancelled() else f.exception())
         outcome='error'
@@ -53,9 +71,10 @@ class ProviderPool:
         finally:
             timing(label,'provider_work',work_started,outcome,self.waiters)
 
-provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','48' if STAGE_QUEUE else '8'))
-if STAGE_QUEUE and not 8<=provider_workers<=48:raise RuntimeError('Staging provider worker limit must be between 8 and 48')
-providers=ProviderPool(workers=provider_workers,queue_timeout=30 if STAGE_QUEUE else 15)
+provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','64' if STAGE_QUEUE else '8'))
+if STAGE_QUEUE and not 8<=provider_workers<=64:raise RuntimeError('Staging provider worker limit must be between 8 and 64')
+providers=ProviderPool(workers=provider_workers,queue_timeout=40 if STAGE_QUEUE else 15,
+    comprehension_limit=min(16,max(1,provider_workers//4)) if STAGE_QUEUE else None)
 
 def chat_create_sync(**kwargs):
     import openai
