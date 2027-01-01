@@ -6,6 +6,7 @@ import time
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
+from staging_dispatch import provider_dispatch
 
 STAGE_QUEUE = os.getenv('YSW_ENV') == 'staging' and os.getenv('FIREBASE_PROJECT_ID') == 'ysw-january-staging'
 log = logging.getLogger(__name__)
@@ -16,12 +17,13 @@ def timing(label, stage, started, outcome='ok', waiters=0):
                  stage,label,outcome,round((time.monotonic()-started)*1000),waiters)
 
 class ProviderPool:
-    def __init__(self, workers=8, waiters=512, queue_timeout=15, work_timeout=50, comprehension_limit=None):
+    def __init__(self, workers=8, waiters=512, queue_timeout=15, work_timeout=50, comprehension_limit=None,adaptive=False):
         self.executor=ThreadPoolExecutor(max_workers=workers,thread_name_prefix='ysw-provider')
         self.slots=asyncio.Semaphore(workers)
         # Reserve provider capacity for first story responses; comprehension
         # still has a guaranteed opportunity through the shared FIFO pool.
-        self.comprehension_slots=asyncio.Semaphore(comprehension_limit) if comprehension_limit else None
+        self.comprehension_slots=asyncio.Semaphore(comprehension_limit) if comprehension_limit and not adaptive else None
+        self.dispatch=provider_dispatch(workers,comprehension_limit or 16) if adaptive else None
         self.waiters=0;self.max_waiters=waiters
         self.queue_timeout=queue_timeout;self.work_timeout=work_timeout
     async def call(self,fn,*args,_stage=None,**kwargs):
@@ -35,6 +37,8 @@ class ProviderPool:
         try:
             async def acquire():
                 nonlocal auxiliary,acquired
+                if self.dispatch is not None:
+                    await self.dispatch.acquire(label,self.queue_timeout);acquired=True;return
                 if label=='comprehension' and self.comprehension_slots is not None:
                     await self.comprehension_slots.acquire();auxiliary=True
                 await self.slots.acquire();acquired=True
@@ -43,7 +47,9 @@ class ProviderPool:
                 timing(label,'provider_slot',started,'queue_timeout',self.waiters)
                 raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
         except BaseException:
-            if acquired:self.slots.release()
+            if acquired:
+                if self.dispatch is not None:self.dispatch.release(label)
+                else:self.slots.release()
             if auxiliary:self.comprehension_slots.release()
             raise
         finally:self.waiters-=1
@@ -52,12 +58,14 @@ class ProviderPool:
         work_started=time.monotonic()
         try: future=self.executor.submit(functools.partial(fn,*args,**kwargs))
         except BaseException:
-            self.slots.release()
+            if self.dispatch is not None:self.dispatch.release(label)
+            else:self.slots.release()
             if auxiliary:self.comprehension_slots.release()
             raise
         # A cancelled/timed-out HTTP request must not free a still-running provider slot.
         def release_permits():
-            self.slots.release()
+            if self.dispatch is not None:self.dispatch.release(label)
+            else:self.slots.release()
             if auxiliary:self.comprehension_slots.release()
         future.add_done_callback(lambda _:loop.call_soon_threadsafe(release_permits) if not loop.is_closed() else None)
         wrapped=asyncio.wrap_future(future)
@@ -71,10 +79,10 @@ class ProviderPool:
         finally:
             timing(label,'provider_work',work_started,outcome,self.waiters)
 
-provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','64' if STAGE_QUEUE else '8'))
+provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','56' if STAGE_QUEUE else '8'))
 if STAGE_QUEUE and not 8<=provider_workers<=64:raise RuntimeError('Staging provider worker limit must be between 8 and 64')
 providers=ProviderPool(workers=provider_workers,queue_timeout=40 if STAGE_QUEUE else 15,
-    comprehension_limit=min(16,max(1,provider_workers//4)) if STAGE_QUEUE else None)
+    comprehension_limit=min(16,max(1,provider_workers//4)) if STAGE_QUEUE else None,adaptive=STAGE_QUEUE)
 
 def chat_create_sync(**kwargs):
     import openai
