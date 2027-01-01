@@ -42,8 +42,8 @@ def chat(**kw):
     elif 'STRICT JSON ONLY' in prompt:content=json.dumps({'questions':[{'question':'What did the child find?','answerGuidance':{'keyPoints':['map']}}]})
     else:content='Title: Synthetic adventure '+hashlib.sha256(prompt.encode()).hexdigest()[:10]+'\n\nA curious child found a map. "Let us explore," she said. They followed the path to a friendly garden. This is a synthetic test story.'
     return {'choices':[{'message':{'content':content}}]}
-main.openai.ChatCompletion.create=chat
-main.openai.Moderation.create=lambda **kw:{'results':[{'flagged':False}]}
+main.chat_create_sync=chat
+main.moderate_create_sync=lambda **kw:{'results':[{'flagged':False,'categories':{},'category_scores':{}}]}
 speech=StorySpeech(Polly(),SpeechConfig(provider='fish',api_key='synthetic-disabled',voice_id='synthetic-disabled'))
 def fish(text):time.sleep(DELAY);return AUDIO
 speech._fish=fish;main.story_speech=speech
