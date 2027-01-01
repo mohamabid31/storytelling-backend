@@ -76,6 +76,11 @@ def digest(value):return hashlib.sha256(value.encode()).hexdigest()
 def public_story(payload):
     return {k:v for k,v in payload.items() if k!="_stagingPreparedQuestions"} if STAGE_QUEUE else payload
 
+def prepared_story_text(value):
+    # The school frontend explicitly removes the word-count footer before asking
+    # for questions. Strip only that known footer; do not accept edited story text.
+    return re.sub(r'\n?\[Word Count:\s*\d+\]\s*$','',str(value).replace('\r\n','\n'),flags=re.I).strip()
+
 def clean_story(value):
     return re.sub(r'\n\s*(?:Word count|Total words)\s*[:=]?\s*[\d,]+(?:\s*words?)?\s*$','',str(value),flags=re.I).strip()
 
@@ -447,7 +452,7 @@ class RequestSecurity:
                     result=context.get('result',{})
                     settings=result.get('readingSettings',{})
                     prepared=result.get('_stagingPreparedQuestions')
-                    if (prepared and given==original and (q.questionMode or 'multiple_choice').strip().lower()=='multiple_choice'
+                    if (prepared and prepared_story_text(given)==prepared_story_text(original) and (q.questionMode or 'multiple_choice').strip().lower()=='multiple_choice'
                         and (q.numQuestions or 3)==3 and (q.ageGroup or '6-9 years old')==settings.get('ageGroup')
                         and q.readingLevel==settings.get('readingLevel')):
                         stage_timing('prepared_comprehension',time.monotonic())

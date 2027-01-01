@@ -1,7 +1,7 @@
 """No-provider regression for compact response, optional error handling and story preservation."""
 import copy
 import json
-from read_bundle import parse_read_bundle, StoryBundleError
+from read_bundle import parse_read_bundle, parse_comprehension, StoryBundleError
 
 cfg={"count":5}
 base={
@@ -30,3 +30,13 @@ for raw,reason in [("not JSON","invalid_json"),("[]","invalid_json_object"),(jso
     try:parse_read_bundle(raw,cfg);raise AssertionError("invalid story accepted")
     except StoryBundleError as exc:assert str(exc)==reason
 print("Compact/legacy/fenced contract, exact quotes, word count, optional partials, malformed story rejection: PASS")
+
+deferred=copy.deepcopy(base);del deferred["questions"]
+s,v,q,i=parse_read_bundle(json.dumps(deferred),cfg,question_count=0)
+assert s==story and len(v)==5 and q is None and not i
+for count in (1,3,5,7,8,10):
+    payload={"questions":[{"question":f"Question {i+1}?","choices":["A","B","C"],"correctAnswer":"B"} for i in range(count)]}
+    assert len(parse_comprehension(json.dumps(payload),count)["comprehensionQuestions"])==count
+try:parse_comprehension(json.dumps({"questions":[]}),5);raise AssertionError("empty accepted")
+except StoryBundleError as exc:assert str(exc)=="comprehension_incomplete"
+print("Deferred story: no generated question dependency; on-demand requested counts 1/3/5/7/8/10 validated")

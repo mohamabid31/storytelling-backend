@@ -33,7 +33,10 @@ def chat(**kw):
         n=int(__import__('re').search(r'Choose exactly (\d+) distinct',prompt).group(1))
         words=['curious','gentle','bright','garden','map','path','friendly','explore','helpful','wonder']
         story='Title: Synthetic adventure '+hashlib.sha256(prompt.encode()).hexdigest()[:10]+'\n\nA curious gentle child found a bright map. They followed a friendly path to explore a helpful garden full of wonder.'
-        content=json.dumps({'title':story.split('\n')[0][7:],'body':story.split('\n\n')[1],'targetVocabulary':[{'word':w,'tier':'tier2','definition':'A synthetic definition','synonyms':['sample']} for w in words[:n]],'questions':[{'question':q,'choices':['A map','A shoe','A hat'],'correctAnswer':'A'} for q in ['What did the child find?','What helped the child explore?','What did the story mention?']]})
+        content=json.dumps({'title':story.split('\n')[0][7:],'body':story.split('\n\n')[1],'targetVocabulary':[{'word':w,'tier':'tier2','definition':'A synthetic definition','synonyms':['sample']} for w in words[:n]]})
+    elif 'Return a strict JSON object, no markdown' in prompt and 'multiple-choice comprehension' in prompt:
+        n=int(__import__('re').search(r'Generate exactly (\d+) distinct',prompt).group(1))
+        content=json.dumps({'questions':[{'question':f'Synthetic question {i+1}: What did the child find?','choices':['A map','A shoe','A hat'],'correctAnswer':'A'} for i in range(n)]})
     elif 'targetVocabulary' in prompt:content=json.dumps({'targetVocabulary':[{'word':'curious','definition':'Wanting to learn more','exampleFromStory':'The curious child found a map.','synonyms':['interested']}]})
     elif 'multiple-choice comprehension' in prompt:content='Question: What did the child find?\nA) A map\nB) A shoe\nC) A hat\nCorrect Answer: A'
     elif 'STRICT JSON ONLY' in prompt:content=json.dumps({'questions':[{'question':'What did the child find?','answerGuidance':{'keyPoints':['map']}}]})

@@ -68,7 +68,7 @@ async def main():
     @app.post('/generate')
     async def generate():
         await pool.call(fake_work,'story',_stage='story')
-        return {'story':'Synthetic story','vocabulary':[{'word':'sample'}],'readingSettings':{'ageGroup':'6-9 years old','readingLevel':'auto'},'_stagingPreparedQuestions':{'mode':'multiple_choice','comprehensionQuestions':['One','Two','Three'],'correctAnswers':['A','B','C']}}
+        return {'story':'Synthetic story\n\n[Word Count: 2]','vocabulary':[{'word':'sample'}],'readingSettings':{'ageGroup':'6-9 years old','readingLevel':'auto'},'_stagingPreparedQuestions':{'mode':'multiple_choice','comprehensionQuestions':['One','Two','Three'],'correctAnswers':['A','B','C']}}
     @app.post('/generate_questions')
     async def question_fallback():
         return {'legacy':True}

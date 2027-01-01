@@ -25,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from reading_levels import ReadingLevel, language_guidance, story_length_guidance, vocabulary_band
 from story_speech import StorySpeech
 from provider_pool import providers, narration_providers, chat_create_sync, STAGE_QUEUE
-from read_bundle import parse_read_bundle, StoryBundleError
+from read_bundle import parse_read_bundle, parse_comprehension, StoryBundleError
 from story_images import find_illustration, image_file
 
 # -------------------------------------------------------------------
@@ -453,7 +453,6 @@ async def generate_story(request: StoryRequest):
         prepared_questions = None
         if bundled:
             cfg = VOCAB_CONFIG.get(vocabulary_band(request.ageGroup, request.readingLevel), {"count":6,"tier2":4,"tier3":2,"max_word_len":14})
-            tiers = QUESTION_TIERING.get(request.ageGroup, ["literal","inferential"])
             # Preserve original story/safeguarding instructions, but remove redundant
             # model-side formatting and duplicated quotations. The server formats them.
             prompt = prompt.replace(
@@ -468,15 +467,15 @@ async def generate_story(request: StoryRequest):
             prompt += f"""
 Return a single strict JSON object. No markdown or explanation. Write the complete story in body and its title separately.
 Choose exactly {cfg['count']} distinct age-appropriate target words that appear verbatim in the body; aim for {cfg['tier2']} tier2 and {cfg['tier3']} tier3 words, preferably at most {cfg['max_word_len']} letters. Give each a short definition (one brief sentence) and 1–2 synonyms. Do not repeat story quotes.
-Write three distinct short multiple-choice comprehension questions grounded only in the story, each with three distinct plausible short choices and one correct answer letter A, B or C. Tiers: {', '.join(tiers)}.
+Do not generate comprehension questions yet; they are requested separately after the pupil has read the story.
 All material must follow the safety and language guidance above. {language_guidance(request.ageGroup, request.readingLevel)}
-JSON shape: {{"title":"...","body":"...","targetVocabulary":[{{"word":"...","tier":"tier2","definition":"...","synonyms":["..."]}}],"questions":[{{"question":"...","choices":["...","...","..."],"correctAnswer":"A"}}]}}
+JSON shape: {{"title":"...","body":"...","targetVocabulary":[{{"word":"...","tier":"tier2","definition":"...","synonyms":["..."]}}]}}
 """
             response = await providers.call(chat_create_sync, _stage="read_bundle", model="gpt-4.1",
                 messages=[{"role":"user","content":prompt}], max_tokens=5000,
                 response_format={"type":"json_object"})
             try:
-                story_raw,vocabulary,prepared_questions,issues = parse_read_bundle(response["choices"][0]["message"]["content"],cfg)
+                story_raw,vocabulary,prepared_questions,issues = parse_read_bundle(response["choices"][0]["message"]["content"],cfg,question_count=0)
             except StoryBundleError as exc:
                 logger.warning("ysw_bundle_validation outcome=rejected reason=%s", str(exc))
                 raise HTTPException(status_code=502, detail="The story response could not be validated.")
@@ -595,6 +594,25 @@ Story:
                 "comprehensionQuestions": questions,
                 "correctAnswers": [],
             }
+
+        # Staging: prepare questions only when the pupil requests them, matching the
+        # actual UI count (5, 7, 8, or a reading-level-specific count).
+        if STAGE_QUEUE:
+            prompt = f"""Generate exactly {n} distinct multiple-choice comprehension questions for the following story.
+{language_guidance(age_group, request.readingLevel)}
+Use a mix of these tiers: {", ".join(tiers)}. Questions and choices must be age-appropriate, child-safe, non-frightening and grounded only in the story. {SAFETY_BLOCK}
+Return a strict JSON object, no markdown: {{"questions":[{{"question":"...","choices":["...","...","..."],"correctAnswer":"A"}}]}}
+Each question must have exactly three distinct plausible choices and one correct answer letter A, B or C. Keep wording concise.
+Story:
+{story_body}
+"""
+            response = await providers.call(chat_create_sync, _stage="comprehension", model="gpt-4.1",
+                messages=[{"role":"user","content":prompt}], response_format={"type":"json_object"})
+            try:
+                return parse_comprehension(response["choices"][0]["message"]["content"],n)
+            except StoryBundleError as exc:
+                logger.warning("ysw_bundle_validation outcome=rejected reason=%s",str(exc))
+                raise HTTPException(502,"The comprehension response could not be validated.")
 
         # --------------------------------
         # Default: MULTIPLE CHOICE (legacy)

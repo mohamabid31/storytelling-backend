@@ -40,7 +40,7 @@ def _json_object(raw):
         raise StoryBundleError("invalid_json_object")
     return parsed
 
-def parse_read_bundle(raw, cfg):
+def parse_read_bundle(raw, cfg, question_count=3):
     data = _json_object(raw)
     title = _text(data.get("title"))
     body = _text(data.get("body"))
@@ -84,8 +84,19 @@ def parse_read_bundle(raw, cfg):
             break
     if len(vocab) != cfg["count"]:
         issues.append("vocabulary_incomplete")
+    prepared = None
+    if question_count:
+        prepared = _parse_questions(data.get("questions"), question_count)
+        if prepared is None:
+            issues.append("comprehension_incomplete")
+    # A valid story is not discarded because optional educational metadata is incomplete.
+    # No synthetic answers or additional paid calls are generated here.
+    return story, vocab, prepared, tuple(issues)
+
+
+def _parse_questions(items, count):
     questions, answers, seen_questions = [], [], set()
-    items = data.get("questions")
+    items = items
     if not isinstance(items, list):
         items = []
     for q in items:
@@ -104,13 +115,15 @@ def parse_read_bundle(raw, cfg):
         questions.append("Question: " + question + "\n" + "\n".join(f"{letter}) {choice}" for letter, choice in zip("ABC", choices)))
         answers.append(match.group(1))
         seen_questions.add(_normal(question))
-        if len(questions) == 3:
+        if len(questions) == count:
             break
-    prepared = None
-    if len(questions) == 3:
-        prepared = {"mode":"multiple_choice","comprehensionQuestions":questions,"correctAnswers":answers}
-    else:
-        issues.append("comprehension_incomplete")
-    # A valid story is not discarded because optional educational metadata is incomplete.
-    # No synthetic answers or additional paid calls are generated here.
-    return story, vocab, prepared, tuple(issues)
+    if len(questions) != count:
+        return None
+    return {"mode":"multiple_choice","comprehensionQuestions":questions,"correctAnswers":answers}
+
+def parse_comprehension(raw, count):
+    data = _json_object(raw)
+    result = _parse_questions(data.get("questions"), count)
+    if result is None:
+        raise StoryBundleError("comprehension_incomplete")
+    return result
