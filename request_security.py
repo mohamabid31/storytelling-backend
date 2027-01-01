@@ -6,6 +6,8 @@ remain authoritative. Deployment is fail-closed until their contract is reviewed
 import asyncio
 import hashlib
 import json
+import logging
+import random
 import os
 import re
 import threading
@@ -22,6 +24,51 @@ from pydantic import BaseModel,Field
 PROTECTED={'/generate','/generate_questions','/mark_constructed_answer','/tts','/tts_phonics','/generate_phonics','/generate_image','/moderate','/reading/complete','/recordings/read'}
 PROJECT='yourstoryworld-df05d'
 MAX_BODY=262144
+
+# Deliberately confined to the already isolated January assessment service.
+STAGE_QUEUE = os.getenv('YSW_ENV') == 'staging' and os.getenv('FIREBASE_PROJECT_ID') == 'ysw-january-staging'
+log = logging.getLogger(__name__)
+
+def stage_timing(stage, started, outcome='ok', **counts):
+    if STAGE_QUEUE:
+        log.info('ysw_capacity stage=%s outcome=%s elapsed_ms=%d %s', stage, outcome,
+                 round((time.monotonic()-started)*1000),
+                 ' '.join(f'{k}={v}' for k,v in counts.items()))
+
+def stage_int(name, default, lower, upper):
+    if not STAGE_QUEUE:return default
+    value=int(os.getenv(name,str(default)))
+    if not lower<=value<=upper:raise RuntimeError(f'{name} is outside its safe range')
+    return value
+
+class GenerationAdmission:
+    """Bound waiting connections before auth/receipt; do not occupy active request slots."""
+    def __init__(self, slots, max_waiters, wait_seconds):
+        self.slots=asyncio.Semaphore(slots)
+        self.waiters=0
+        self.max_waiters=max_waiters
+        self.wait_seconds=wait_seconds
+
+    async def acquire(self):
+        started=time.monotonic()
+        if self.waiters>=self.max_waiters:
+            stage_timing('admission',started,'queue_full',waiters=self.waiters)
+            raise HTTPException(503,'Story creation is busy. Please try again shortly.',
+                                headers={'Retry-After':str(random.randint(5,9)),'X-YSW-Busy-Reason':'admission_queue_full'})
+        self.waiters+=1
+        try:
+            try:
+                await asyncio.wait_for(self.slots.acquire(),self.wait_seconds)
+            except asyncio.TimeoutError:
+                stage_timing('admission',started,'queue_timeout',waiters=self.waiters)
+                raise HTTPException(503,'Story creation is busy. Please try again shortly.',
+                                    headers={'Retry-After':str(random.randint(5,9)),'X-YSW-Busy-Reason':'admission_queue_timeout'})
+            stage_timing('admission',started,waiters=self.waiters)
+        finally:
+            self.waiters-=1
+
+    def release(self):
+        self.slots.release()
 
 def now():return datetime.now(timezone.utc)
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
@@ -106,10 +153,18 @@ class ExistingAllowances:
     async def consume(self,principal,token,request_id):return await self._call(principal,token,request_id,'reserve')
     async def finish(self,principal,token,request_id,action):return await self._call(principal,token,request_id,action)
     async def _call(self,principal,token,request_id,action):
+        started=time.monotonic()
         try:await asyncio.wait_for(self.slots.acquire(),30)
-        except asyncio.TimeoutError:raise HTTPException(503,'Allowance checks are busy. Please try again shortly.',headers={'Retry-After':'5'})
-        try:return await self._call_impl(principal,token,request_id,action)
-        finally:self.slots.release()
+        except asyncio.TimeoutError:
+            stage_timing('allowance_slot',started,'timeout')
+            raise HTTPException(503,'Allowance checks are busy. Please try again shortly.',headers={'Retry-After':'5'})
+        stage_timing('allowance_slot',started)
+        work_started=time.monotonic();outcome='error'
+        try:
+            result=await self._call_impl(principal,token,request_id,action)
+            outcome='ok';return result
+        finally:
+            self.slots.release();stage_timing('allowance_'+action,work_started,outcome)
     async def _call_impl(self,principal,token,request_id,action):
         if os.getenv('YSW_ALLOWANCE_CONTRACT')!='reviewed-v1':raise HTTPException(503,'The allowance integration is awaiting verification.')
         if principal.role in {'teacher','school_admin','admin'}:return {'ok':True,'units':0}
@@ -299,7 +354,17 @@ class ReadingCompletion(BaseModel):
     durationSeconds:int=Field(ge=0,le=7200)
 
 class RequestSecurity:
-    def __init__(self):self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={};self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={};self.generation_slots=asyncio.Semaphore(16)
+    def __init__(self):
+        self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={}
+        self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={}
+        # Match outer and inner generation limits on staging to avoid a second long slot wait.
+        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',24,8,32) if STAGE_QUEUE else 16
+        self.generation_active_limit=self.generation_limit if STAGE_QUEUE else 32
+        self.generation_slots=asyncio.Semaphore(self.generation_limit)
+        self.admission=GenerationAdmission(self.generation_active_limit,
+            stage_int('YSW_GENERATION_WAITERS',256,32,256),
+            stage_int('YSW_ADMISSION_WAIT_SECONDS',12,1,15)) if STAGE_QUEUE else None
+
     @property
     def identity(self):
         if self._identity is None:self._identity=FirebaseIdentity()
@@ -311,15 +376,38 @@ class RequestSecurity:
     async def principal(self,request):
         bearer=request.headers.get('authorization','')
         if not bearer.startswith('Bearer ') or not (1<=len(bearer[7:])<=8192):raise HTTPException(401,'Please sign in.',headers={'WWW-Authenticate':'Bearer'})
+        started=time.monotonic()
         try:await asyncio.wait_for(self.auth_slots.acquire(),5)
-        except asyncio.TimeoutError:raise HTTPException(503,'Sign-in checks are busy. Please try again shortly.')
-        try:p=await asyncio.to_thread(self.identity.resolve,bearer[7:])
-        finally:self.auth_slots.release()
+        except asyncio.TimeoutError:
+            stage_timing('auth_slot',started,'timeout')
+            raise HTTPException(503,'Sign-in checks are busy. Please try again shortly.')
+        stage_timing('auth_slot',started)
+        work_started=time.monotonic();outcome='error'
+        try:
+            p=await asyncio.to_thread(self.identity.resolve,bearer[7:]);outcome='ok'
+        finally:
+            self.auth_slots.release();stage_timing('auth',work_started,outcome)
         return p,bearer[7:]
     async def handle(self,request,call_next):
         if request.url.path not in PROTECTED or request.method=='OPTIONS':return await call_next(request)
         is_generation=request.url.path=='/generate'
-        if self.active>=64 or (is_generation and self.generation_active>=32):return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers={'Retry-After':'5'})
+        admitted_outer=False
+        if is_generation and self.admission is not None:
+            # Reject missing/malformed credentials without keeping a waiting connection.
+            bearer=request.headers.get('authorization','')
+            if not bearer.startswith('Bearer ') or not (1<=len(bearer[7:])<=8192):
+                return JSONResponse({'detail':'Please sign in.'},401,headers={'WWW-Authenticate':'Bearer'})
+            try:
+                await self.admission.acquire()
+                admitted_outer=True
+            except HTTPException as exc:
+                return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
+        if self.active>=64 or (is_generation and self.generation_active>=self.generation_active_limit):
+            if admitted_outer:self.admission.release()
+            stage_timing('admission',time.monotonic(),'active_limit',active=self.active,generation_active=self.generation_active)
+            headers={'Retry-After':'5'}
+            if STAGE_QUEUE:headers['X-YSW-Busy-Reason']='active_limit'
+            return JSONResponse({'detail':'The service is busy. Please try again shortly.'},503,headers=headers)
         self.active+=1
         if is_generation:self.generation_active+=1
         try:
@@ -358,6 +446,7 @@ class RequestSecurity:
         finally:
             self.active-=1
             if is_generation:self.generation_active-=1
+            if admitted_outer:self.admission.release()
     async def generate(self,request,call_next,p,token,data):
         # Validate before consuming credits; use the same model the real endpoint uses.
         from main import StoryRequest
@@ -384,10 +473,18 @@ class RequestSecurity:
         status,payload=503,{'detail':'The story request could not be completed.'}
         owner=False;quota_confirmed=False;admitted=False;result_stored=False;phase='claim'
         try:
+            started=time.monotonic()
             try:await asyncio.wait_for(self.generation_slots.acquire(),30)
-            except asyncio.TimeoutError:raise HTTPException(503,'Story creation is busy. Please try again shortly.',headers={'Retry-After':'5'})
-            admitted=True
+            except asyncio.TimeoutError:
+                stage_timing('generation_slot',started,'timeout')
+                headers={'Retry-After':'5'}
+                if STAGE_QUEUE:headers['X-YSW-Busy-Reason']='generation_slot_timeout'
+                raise HTTPException(503,'Story creation is busy. Please try again shortly.',headers=headers)
+            admitted=True;stage_timing('generation_slot',started)
+            journey_started=time.monotonic()
+            started=time.monotonic()
             owner,receipt=await asyncio.to_thread(self.ledger.start,p,key,fingerprint,profile,mode,str(data.get('genre','')))
+            stage_timing('ledger_claim',started)
             if not owner:
                 if receipt.get('state')=='result_ready':
                     await self.quota.finish(p,token,key,'commit')
@@ -407,7 +504,9 @@ class RequestSecurity:
             await self.quota.consume(p,token,key)
             quota_confirmed=True;phase='provider'
             await asyncio.to_thread(self.ledger.update,p,key,state='generating')
+            started=time.monotonic()
             response=await call_next(request);raw=b''.join([chunk async for chunk in response.body_iterator])
+            stage_timing('story_provider_path',started,str(response.status_code))
             if response.status_code!=200:
                 quota_confirmed=False;phase='release';generation_error=response.status_code
                 await self.quota.finish(p,token,key,'release')
@@ -416,12 +515,15 @@ class RequestSecurity:
                 await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
                 return JSONResponse(payload,status,headers={k:v for k,v in response.headers.items() if k.lower()=='retry-after'})
             payload=json.loads(raw);payload['generationId']=key
+            started=time.monotonic()
             await asyncio.to_thread(self.ledger.update,p,key,state='result_ready',result=payload)
+            stage_timing('ledger_result_ready',started)
             result_stored=True;quota_confirmed=False
             await self.quota.finish(p,token,key,'commit')
             quota_confirmed=True
             await asyncio.to_thread(self.ledger.finish_generation,p,key,payload)
-            status=200;return JSONResponse(payload,status,headers={'Cache-Control':'no-store'})
+            status=200;stage_timing('generation_complete',journey_started)
+            return JSONResponse(payload,status,headers={'Cache-Control':'no-store'})
         except asyncio.CancelledError:
             if owner and not result_stored:
                 recovery='reserve_uncertain' if phase=='reserve' else 'release_pending' if phase in {'provider','release'} else 'started'

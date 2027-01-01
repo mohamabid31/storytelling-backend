@@ -449,7 +449,7 @@ async def generate_story(request: StoryRequest):
         # 🔍 Log prompt for debugging (truncated)
 
         response = await providers.call(chat_create_sync,
-            model="gpt-4.1",
+            _stage="story", model="gpt-4.1",
             messages=[{"role": "user", "content": prompt}],
         )
 
@@ -477,7 +477,7 @@ async def generate_story(request: StoryRequest):
             story = "\n".join(lines)
 
         # ✅ NEW (non-breaking): vocabulary word bank for a collapsible panel on frontend
-        vocabulary = await providers.call(generate_vocabulary_wordbank, story, request.ageGroup, request.readingLevel)
+        vocabulary = await providers.call(generate_vocabulary_wordbank, story, request.ageGroup, request.readingLevel, _stage="vocabulary")
 
         return {"story": story, "title": title, "vocabulary": vocabulary, "readingSettings": {"ageGroup": request.ageGroup, "readingLevel": request.readingLevel}}
 
@@ -540,7 +540,7 @@ Story:
 """.strip()
 
 
-            response = await providers.call(chat_create_sync,
+            response = await providers.call(chat_create_sync, _stage="comprehension",
                 model="gpt-4.1",
                 messages=[{"role": "user", "content": questions_prompt}],
                 temperature=0.4,
@@ -584,7 +584,7 @@ Story:
 
 
         response = await providers.call(chat_create_sync,
-            model="gpt-4.1",
+            _stage="comprehension", model="gpt-4.1",
             messages=[{"role": "user", "content": questions_prompt}],
         )
 

@@ -2,8 +2,18 @@
 import asyncio
 import functools
 import os
+import time
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
+
+STAGE_QUEUE = os.getenv('YSW_ENV') == 'staging' and os.getenv('FIREBASE_PROJECT_ID') == 'ysw-january-staging'
+log = logging.getLogger(__name__)
+
+def timing(label, stage, started, outcome='ok', waiters=0):
+    if STAGE_QUEUE:
+        log.info('ysw_capacity stage=%s provider=%s outcome=%s elapsed_ms=%d waiters=%d',
+                 stage,label,outcome,round((time.monotonic()-started)*1000),waiters)
 
 class ProviderPool:
     def __init__(self, workers=8, waiters=512, queue_timeout=15, work_timeout=50):
@@ -11,15 +21,22 @@ class ProviderPool:
         self.slots=asyncio.Semaphore(workers)
         self.waiters=0;self.max_waiters=waiters
         self.queue_timeout=queue_timeout;self.work_timeout=work_timeout
-    async def call(self,fn,*args,**kwargs):
+    async def call(self,fn,*args,_stage=None,**kwargs):
+        label=_stage or getattr(fn,'__name__','operation')
+        started=time.monotonic()
         if self.waiters>=self.max_waiters:
+            timing(label,'provider_slot',started,'queue_full',self.waiters)
             raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
         self.waiters+=1
         try:
             try: await asyncio.wait_for(self.slots.acquire(),self.queue_timeout)
-            except asyncio.TimeoutError: raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
+            except asyncio.TimeoutError:
+                timing(label,'provider_slot',started,'queue_timeout',self.waiters)
+                raise HTTPException(503,'The service is busy. Please try again shortly.',headers={'Retry-After':'5'})
         finally:self.waiters-=1
+        timing(label,'provider_slot',started,waiters=self.waiters)
         loop=asyncio.get_running_loop()
+        work_started=time.monotonic()
         try: future=self.executor.submit(functools.partial(fn,*args,**kwargs))
         except BaseException:
             self.slots.release();raise
@@ -27,10 +44,18 @@ class ProviderPool:
         future.add_done_callback(lambda _:loop.call_soon_threadsafe(self.slots.release) if not loop.is_closed() else None)
         wrapped=asyncio.wrap_future(future)
         wrapped.add_done_callback(lambda f:None if f.cancelled() else f.exception())
-        try:return await asyncio.wait_for(asyncio.shield(wrapped),self.work_timeout)
-        except asyncio.TimeoutError:raise HTTPException(504,'The provider took too long. Please try again later.')
+        outcome='error'
+        try:
+            result=await asyncio.wait_for(asyncio.shield(wrapped),self.work_timeout)
+            outcome='ok';return result
+        except asyncio.TimeoutError:
+            outcome='timeout';raise HTTPException(504,'The provider took too long. Please try again later.')
+        finally:
+            timing(label,'provider_work',work_started,outcome,self.waiters)
 
-providers=ProviderPool(workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','8')))
+provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','16' if STAGE_QUEUE else '8'))
+if STAGE_QUEUE and not 8<=provider_workers<=16:raise RuntimeError('Staging provider worker limit must be between 8 and 16')
+providers=ProviderPool(workers=provider_workers,queue_timeout=30 if STAGE_QUEUE else 15)
 
 def chat_create_sync(**kwargs):
     import openai
