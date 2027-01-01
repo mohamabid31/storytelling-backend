@@ -30,7 +30,7 @@ def chat(**kw):
     time.sleep(DELAY);prompt=kw['messages'][0]['content']
     if 'SYNTHETIC_PROVIDER_FAILURE' in prompt:raise RuntimeError('Synthetic provider failure')
     if 'Return a single strict JSON object' in prompt:
-        n=int(__import__('re').search(r'Choose exactly (\d+) distinct',prompt).group(1))
+        n=int(__import__('re').search(r'Choose (?:exactly )?(\d+) distinct',prompt).group(1))
         words=['curious','gentle','bright','garden','map','path','friendly','explore','helpful','wonder']
         story='Title: Synthetic adventure '+hashlib.sha256(prompt.encode()).hexdigest()[:10]+'\n\nA curious gentle child found a bright map. They followed a friendly path to explore a helpful garden full of wonder.'
         content=json.dumps({'title':story.split('\n')[0][7:],'body':story.split('\n\n')[1],'targetVocabulary':[{'word':w,'tier':'tier2','definition':'A synthetic definition','synonyms':['sample']} for w in words[:n]]})
