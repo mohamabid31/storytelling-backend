@@ -12,7 +12,8 @@ import os
 import re
 import threading
 from contextlib import contextmanager
-from functools import wraps
+from functools import wraps, partial
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass
 from datetime import datetime,timezone,timedelta
@@ -153,7 +154,7 @@ class ExistingAllowances:
     def __init__(self,project=None):
         self.project=project or os.getenv('FIREBASE_PROJECT_ID',PROJECT)
         self._client=None
-        self.slots=asyncio.Semaphore(stage_int("YSW_ALLOWANCE_CONCURRENCY",16,8,24) if STAGE_QUEUE else 8)
+        self.slots=asyncio.Semaphore(stage_int("YSW_ALLOWANCE_CONCURRENCY",24,8,24) if STAGE_QUEUE else 8)
         self.base=os.getenv('YSW_ALLOWANCE_BASE_URL',f'https://us-central1-{self.project}.cloudfunctions.net').rstrip('/')
         if not self.base.startswith('https://us-central1-') and not (self.project.startswith('demo-') and os.getenv('YSW_TEST_MODE')=='1' and self.base.startswith('http://127.0.0.1:')):raise RuntimeError('Custom allowance URLs are restricted to explicit demo tests')
     async def close(self):
@@ -223,6 +224,17 @@ class FirestoreLedger:
     def start(self,p,key,fingerprint,profile,mode,genre):
         from firebase_admin import firestore
         target=self.ref(p.uid,key)
+        # An atomic create is a single network operation for a new request. It
+        # cannot overwrite an existing receipt; retries/recovery still go
+        # through the original transactional state machine.
+        if STAGE_QUEUE:
+            from google.api_core.exceptions import AlreadyExists
+            fresh={'uid':p.uid,'schoolId':p.school_id,'fingerprint':fingerprint,'state':'debit_started','createdAt':now(),'expiresAt':now()+timedelta(days=7),'profile':profile,'mode':mode,'genre':genre,'readSeconds':0,'readCounted':False}
+            try:
+                target.create(fresh)
+                return True,fresh
+            except AlreadyExists:
+                pass
         @firestore.transactional
         def claim(tx):
             existing=target.get(transaction=tx)
@@ -263,7 +275,9 @@ class FirestoreLedger:
         def finish(tx):
             receipt=target.get(transaction=tx).to_dict()
             if receipt.get('state')=='ready':return
-            account=user_ref.get(transaction=tx).to_dict() or {}
+            # Students never use the family-profile branch; avoid reading the
+            # unrelated user document as part of their stats transaction.
+            account={} if STAGE_QUEUE and p.role=='student' else (user_ref.get(transaction=tx).to_dict() or {})
             stats=account if stats_ref.path==user_ref.path else (stats_ref.get(transaction=tx).to_dict() or {})
             date=now().date().isoformat();activity=[dict(x) for x in stats.get('readingActivity',[]) if isinstance(x,dict)]
             day=next((x for x in activity if x.get('date')==date),None)
@@ -365,13 +379,20 @@ class RequestSecurity:
     def __init__(self):
         self._identity=None;self._ledger=None;self.quota=ExistingAllowances();self.flights={}
         self.auth_slots=asyncio.Semaphore(32);self.active=0;self.generation_active=0;self.rates={}
-        # Match outer and inner generation limits on staging to avoid a second long slot wait.
-        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',64,8,64) if STAGE_QUEUE else 16
+        self.ledger_executor=ThreadPoolExecutor(max_workers=24,thread_name_prefix="ysw-ledger") if STAGE_QUEUE else None
+        # Pipeline bounded authentication, ledger, allowance and provider phases.
+        # Provider I/O has its own smaller permit pool; a request in allowance I/O
+        # therefore need not displace a usable provider permit.
+        self.generation_limit=stage_int('YSW_GENERATION_CONCURRENCY',96,8,96) if STAGE_QUEUE else 16
         self.generation_active_limit=self.generation_limit if STAGE_QUEUE else 32
         self.generation_slots=asyncio.Semaphore(self.generation_limit)
         self.admission=GenerationAdmission(self.generation_active_limit,
             stage_int('YSW_GENERATION_WAITERS',256,32,256),
             stage_int('YSW_ADMISSION_WAIT_SECONDS',85,1,90)) if STAGE_QUEUE else None
+
+    async def ledger_call(self,fn,*args,**kwargs):
+        if self.ledger_executor is None:return await asyncio.to_thread(fn,*args,**kwargs)
+        return await asyncio.get_running_loop().run_in_executor(self.ledger_executor,partial(fn,*args,**kwargs))
 
     @property
     def identity(self):
@@ -410,7 +431,7 @@ class RequestSecurity:
                 admitted_outer=True
             except HTTPException as exc:
                 return JSONResponse({'detail':exc.detail},exc.status_code,headers=exc.headers)
-        if self.active>=(128 if STAGE_QUEUE else 64) or (is_generation and self.generation_active>=self.generation_active_limit):
+        if self.active>=(192 if STAGE_QUEUE else 64) or (is_generation and self.generation_active>=self.generation_active_limit):
             if admitted_outer:self.admission.release()
             stage_timing('admission',time.monotonic(),'active_limit',active=self.active,generation_active=self.generation_active)
             headers={'Retry-After':'5'}
@@ -438,7 +459,7 @@ class RequestSecurity:
             if request.url.path not in {'/moderate','/reading/complete','/recordings/read'}:
                 generation_id=request.headers.get('x-story-generation','')
                 if not re.fullmatch(r'[A-Za-z0-9_-]{8,128}',generation_id):raise HTTPException(403,'Open your story before using this activity.')
-                context=await asyncio.to_thread(self.ledger.context,p,generation_id)
+                context=await self.ledger_call(self.ledger.context,p,generation_id)
                 if request.url.path in {'/tts','/generate_questions','/generate_phonics','/generate_image'}:
                     given=clean_story(data.get('text') if request.url.path=='/tts' else data.get('story'))
                     original=clean_story(context.get('result',{}).get('story',''))
@@ -504,27 +525,28 @@ class RequestSecurity:
             admitted=True;stage_timing('generation_slot',started)
             journey_started=time.monotonic()
             started=time.monotonic()
-            owner,receipt=await asyncio.to_thread(self.ledger.start,p,key,fingerprint,profile,mode,str(data.get('genre','')))
+            owner,receipt=await self.ledger_call(self.ledger.start,p,key,fingerprint,profile,mode,str(data.get('genre','')))
             stage_timing('ledger_claim',started)
             if not owner:
                 if receipt.get('state')=='result_ready':
                     await self.quota.finish(p,token,key,'commit')
-                    await asyncio.to_thread(self.ledger.finish_generation,p,key,receipt['result'])
+                    await self.ledger_call(self.ledger.finish_generation,p,key,receipt['result'])
                     status,payload=200,receipt['result'];return JSONResponse(public_story(payload),status)
                 if receipt.get('state')=='release_pending':
                     await self.quota.finish(p,token,key,'release')
                     status=int(receipt.get('generationErrorStatus',500));payload={'detail':'The story could not be generated. Please try again later.','newRequestAllowed':True}
-                    await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
+                    await self.ledger_call(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
                     return JSONResponse(payload,status)
                 if receipt.get('state')=='ready':status,payload=200,receipt['result'];return JSONResponse(public_story(payload),status)
                 if receipt.get('state')=='failed':status,payload=receipt.get('errorStatus',503),{'detail':receipt.get('error','This request could not be completed.'),'newRequestAllowed':bool(receipt.get('newRequestAllowed',False))};return JSONResponse(payload,status)
                 raise HTTPException(409,'This story request is already in progress or needs support. Do not submit a second request.',headers={'Retry-After':'5'})
-            await asyncio.to_thread(self.ledger.update,p,key,state='debit_started')
+            if not STAGE_QUEUE or receipt.get('state')!='debit_started':
+                await self.ledger_call(self.ledger.update,p,key,state='debit_started')
             # Stable receipt IDs make allowance retries safe; providers are not retried.
             phase='reserve'
             await self.quota.consume(p,token,key)
             quota_confirmed=True;phase='provider'
-            await asyncio.to_thread(self.ledger.update,p,key,state='generating')
+            await self.ledger_call(self.ledger.update,p,key,state='generating')
             started=time.monotonic()
             response=await call_next(request);raw=b''.join([chunk async for chunk in response.body_iterator])
             stage_timing('story_provider_path',started,str(response.status_code))
@@ -533,36 +555,36 @@ class RequestSecurity:
                 await self.quota.finish(p,token,key,'release')
                 quota_confirmed=True
                 status=response.status_code;payload={'detail':'The story could not be generated. Please try again later.','newRequestAllowed':True}
-                await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
+                await self.ledger_call(self.ledger.update,p,key,state='failed',errorStatus=status,error=payload['detail'],newRequestAllowed=True)
                 return JSONResponse(payload,status,headers={k:v for k,v in response.headers.items() if k.lower()=='retry-after'})
             payload=json.loads(raw);payload['generationId']=key
             started=time.monotonic()
-            await asyncio.to_thread(self.ledger.update,p,key,state='result_ready',result=payload)
+            await self.ledger_call(self.ledger.update,p,key,state='result_ready',result=payload)
             stage_timing('ledger_result_ready',started)
             result_stored=True;quota_confirmed=False
             await self.quota.finish(p,token,key,'commit')
             quota_confirmed=True
-            await asyncio.to_thread(self.ledger.finish_generation,p,key,payload)
+            await self.ledger_call(self.ledger.finish_generation,p,key,payload)
             status=200;stage_timing('generation_complete',journey_started)
             return JSONResponse(public_story(payload),status,headers={'Cache-Control':'no-store'})
         except asyncio.CancelledError:
             if owner and not result_stored:
                 recovery='reserve_uncertain' if phase=='reserve' else 'release_pending' if phase in {'provider','release'} else 'started'
-                await asyncio.shield(asyncio.to_thread(self.ledger.update,p,key,state=recovery,generationErrorStatus=503))
+                await asyncio.shield(self.ledger_call(self.ledger.update,p,key,state=recovery,generationErrorStatus=503))
             raise
         except HTTPException as exc:
             status,payload=exc.status_code,{'detail':exc.detail}
             if owner and not result_stored:
                 if phase=='reserve' and status in (503,504):
-                    await asyncio.to_thread(self.ledger.update,p,key,state='reserve_uncertain',errorStatus=status,error=exc.detail)
+                    await self.ledger_call(self.ledger.update,p,key,state='reserve_uncertain',errorStatus=status,error=exc.detail)
                 elif phase=='release' and status in (503,504):
-                    await asyncio.to_thread(self.ledger.update,p,key,state='release_pending',generationErrorStatus=generation_error,errorStatus=status,error=exc.detail)
-                else:await asyncio.to_thread(self.ledger.update,p,key,state='failed',errorStatus=status,error=exc.detail)
+                    await self.ledger_call(self.ledger.update,p,key,state='release_pending',generationErrorStatus=generation_error,errorStatus=status,error=exc.detail)
+                else:await self.ledger_call(self.ledger.update,p,key,state='failed',errorStatus=status,error=exc.detail)
             raise
         finally:
             if admitted:self.generation_slots.release()
             if quota_confirmed or status in (200,400,401,403,422,429):
-                await asyncio.to_thread(self.ledger.unlock,p,key)
+                await self.ledger_call(self.ledger.unlock,p,key)
             if not pending.done():pending.set_result((status,payload))
             self.flights.pop(flight_key,None)
 
@@ -573,6 +595,7 @@ def install_security(app):
     async def close_allowance_http():
         close=getattr(security.quota,'close',None)
         if close:await close()
+        if security.ledger_executor is not None:security.ledger_executor.shutdown(wait=False)
     app.middleware('http')(security.handle)
     from provider_pool import ProviderPool
     recording_pool=ProviderPool(workers=2,waiters=128,queue_timeout=10,work_timeout=20)
