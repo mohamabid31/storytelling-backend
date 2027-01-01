@@ -27,8 +27,8 @@ PROTECTED={'/generate','/generate_questions','/mark_constructed_answer','/tts','
 PROJECT='yourstoryworld-df05d'
 MAX_BODY=262144
 
-# Deliberately confined to the already isolated January assessment service.
-STAGE_QUEUE = os.getenv('YSW_ENV') == 'staging' and os.getenv('FIREBASE_PROJECT_ID') == 'ysw-january-staging'
+from release_config import OPTIMISED_QUEUE
+STAGE_QUEUE = OPTIMISED_QUEUE
 log = logging.getLogger(__name__)
 
 def stage_timing(stage, started, outcome='ok', **counts):
@@ -76,7 +76,7 @@ def now():return datetime.now(timezone.utc)
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
 
 def public_story(payload):
-    return {k:v for k,v in payload.items() if k!="_stagingPreparedQuestions"} if STAGE_QUEUE else payload
+    return {k:v for k,v in payload.items() if k!="_stagingPreparedQuestions"}
 
 def prepared_story_text(value):
     # The school frontend explicitly removes the word-count footer before asking
