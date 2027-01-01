@@ -8,7 +8,10 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from staging_dispatch import provider_dispatch
 
-STAGE_QUEUE = os.getenv('YSW_ENV') == 'staging' and os.getenv('FIREBASE_PROJECT_ID') == 'ysw-january-staging'
+from release_config import OPTIMISED_QUEUE
+from openai_transport import chat_create_sync, moderate_create_sync
+# Alias retained for existing assessment tests; release policy is explicit.
+STAGE_QUEUE = OPTIMISED_QUEUE
 log = logging.getLogger(__name__)
 
 def timing(label, stage, started, outcome='ok', waiters=0):
@@ -80,16 +83,9 @@ class ProviderPool:
             timing(label,'provider_work',work_started,outcome,self.waiters)
 
 provider_workers=int(os.getenv('YSW_PROVIDER_CONCURRENCY','56' if STAGE_QUEUE else '8'))
-if STAGE_QUEUE and not 8<=provider_workers<=64:raise RuntimeError('Staging provider worker limit must be between 8 and 64')
+if not 8<=provider_workers<=64:raise RuntimeError('Provider worker limit must be between 8 and 64')
 providers=ProviderPool(workers=provider_workers,queue_timeout=40 if STAGE_QUEUE else 15,
     comprehension_limit=min(16,max(1,provider_workers//4)) if STAGE_QUEUE else None,adaptive=STAGE_QUEUE)
-
-def chat_create_sync(**kwargs):
-    import openai
-    kwargs['max_tokens']=min(10000,int(kwargs.get('max_tokens',5000)))
-    try:return openai.ChatCompletion.create(**{**kwargs,'request_timeout':(3,30)})
-    except openai.error.RateLimitError:raise HTTPException(503,'The story service is busy. Please try again shortly.',headers={'Retry-After':'5'})
-    except openai.error.Timeout:raise HTTPException(504,'The story service took too long. Please try again later.')
 
 # Stay below Fish's published five-request entry-tier limit without upgrading the account.
 narration_providers=ProviderPool(workers=4,work_timeout=65)
